@@ -1,0 +1,48 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Environments
+.venv/
+venv/
+.conda/
+env/
+
+# Editors and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Raw and processed data
+data/raw/
+data/processed/*
+!data/processed/.gitkeep
+!data/processed/samples/
+data/processed/samples/*
+!data/processed/samples/.gitkeep
+data/splits/*.txt
+
+# Experiment outputs
+outputs/checkpoints/*
+!outputs/checkpoints/.gitkeep
+outputs/figures/*
+!outputs/figures/.gitkeep
+outputs/metrics/*
+!outputs/metrics/.gitkeep
+outputs/logs/*
+!outputs/logs/.gitkeep
+
+# Model and array artifacts
+*.pt
+*.pth
+*.ckpt
+*.npy
+*.npz
+
+# NetCDF data
+*.nc

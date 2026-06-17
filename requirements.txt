@@ -1,0 +1,11 @@
+torch
+numpy
+pandas
+scipy
+scikit-learn
+matplotlib
+pyyaml
+tqdm
+xarray
+netCDF4
+h5py
