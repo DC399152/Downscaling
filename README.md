@@ -195,6 +195,39 @@ outputs/metrics/test_metrics.json
 outputs/figures/
 ```
 
+## Dataset And Run Versioning
+
+For formal experiments, avoid repeatedly writing into the default `data/processed` and `outputs`
+folders. Use dataset IDs for preprocessing versions and run IDs for training/evaluation versions.
+
+Example dataset build:
+
+```bash
+python scripts/preprocess_nc_pairs.py \
+  --config configs/experiments/ds_agl250_375_v1.yaml \
+  --dataset-id ds_agl250_375_v1
+```
+
+This writes samples, splits, normalization stats, `config_used.yaml`, `git_commit.txt`,
+`manifest.json`, and `notes.md` under `data/datasets/ds_agl250_375_v1/`.
+
+Example Generator run:
+
+```bash
+python scripts/train_generator.py \
+  --config configs/experiments/gen_ds_agl250_375_v1_repeat_001.yaml \
+  --dataset-id ds_agl250_375_v1 \
+  --run-id gen_ds_agl250_375_v1_repeat_001
+```
+
+This writes checkpoints, metrics, figures, `config_used.yaml`, `git_commit.txt`,
+`dataset_id.txt`, `run_manifest.json`, and `notes.md` under
+`outputs/runs/gen_ds_agl250_375_v1_repeat_001/`.
+
+Evaluation keeps the legacy `test_metrics.json` filename and also writes a checkpoint-specific
+metrics file such as `test_metrics_best_generator.json`, so Generator and GAN evaluations can be
+kept side by side.
+
 ## Prediction
 
 Run prediction for one generated `.pt` sample:

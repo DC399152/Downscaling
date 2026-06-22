@@ -13,7 +13,20 @@ sys.path.append(str(Path(__file__).resolve().parents[1]))
 from src.dataset import WindContextDataset  # noqa: E402
 from src.losses import generator_pretrain_loss  # noqa: E402
 from src.models import ContextWindGenerator  # noqa: E402
-from src.utils import ensure_dirs, get_device, load_config, save_json, set_seed  # noqa: E402
+from src.utils import (  # noqa: E402
+    configure_dataset_paths,
+    configure_run_paths,
+    copy_config_file,
+    ensure_dirs,
+    get_device,
+    get_git_commit,
+    load_config,
+    save_json,
+    set_seed,
+    snapshot_config,
+    utc_now_iso,
+    write_notes,
+)
 from src.visualize import plot_loss_curves  # noqa: E402
 
 
@@ -71,11 +84,41 @@ def run_epoch(model, loader, optimizer, device, config, train: bool) -> dict[str
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="configs/default.yaml")
+    parser.add_argument("--dataset-id", default=None, help="Read splits/stats from data/datasets/<dataset-id>.")
+    parser.add_argument("--run-id", default=None, help="Write outputs under outputs/runs/<run-id>.")
     args = parser.parse_args()
     config = load_config(args.config)
+    configure_dataset_paths(config, args.dataset_id)
+    configure_run_paths(config, args.run_id)
     set_seed(int(config["seed"]))
     ensure_dirs(config)
     device = get_device(config["train"]["device"])
+    run_dir = Path(config["paths"]["output_dir"]) if args.run_id else Path(config["paths"]["checkpoint_dir"]).parent
+    run_manifest = {
+        "run_id": args.run_id or config.get("run_id") or run_dir.name,
+        "run_type": "generator",
+        "dataset_id": args.dataset_id or config.get("dataset_id"),
+        "created_at_utc": utc_now_iso(),
+        "git_commit": get_git_commit(),
+        "config_path": str(args.config),
+        "command": " ".join(sys.argv),
+        "paths": {
+            "split_dir": config["paths"]["split_dir"],
+            "stats_path": config["normalization"]["stats_path"],
+            "checkpoint_dir": config["paths"]["checkpoint_dir"],
+            "metrics_dir": config["paths"]["metrics_dir"],
+            "figure_dir": config["paths"]["figure_dir"],
+        },
+        "model": config["model"],
+        "baseline": config["baseline"],
+        "loss": config["loss"],
+        "train": config["train"],
+    }
+    snapshot_config(config, run_dir)
+    copy_config_file(args.config, run_dir)
+    (run_dir / "dataset_id.txt").write_text(str(run_manifest["dataset_id"] or "unknown") + "\n", encoding="utf-8")
+    save_json(run_manifest, run_dir / "run_manifest.json")
+    write_notes(run_dir / "notes.md", f"Run {run_manifest['run_id']}")
 
     train_loader = make_loader(config, "train", True)
     val_loader = make_loader(config, "val", False)
@@ -110,6 +153,10 @@ def main() -> None:
 
     save_json(history, Path(config["paths"]["metrics_dir"]) / "generator_history.json")
     plot_loss_curves(history, Path(config["paths"]["figure_dir"]) / "generator_loss.png")
+    run_manifest["finished_at_utc"] = utc_now_iso()
+    run_manifest["best_val_loss"] = best
+    run_manifest["epochs_completed"] = len(history["train"])
+    save_json(run_manifest, run_dir / "run_manifest.json")
 
 
 if __name__ == "__main__":

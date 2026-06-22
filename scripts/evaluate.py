@@ -12,7 +12,19 @@ sys.path.append(str(Path(__file__).resolve().parents[1]))
 from src.dataset import WindContextDataset  # noqa: E402
 from src.metrics import compute_metrics, denormalize_y  # noqa: E402
 from src.models import ContextWindGenerator  # noqa: E402
-from src.utils import get_device, load_config, safe_torch_load, save_json  # noqa: E402
+from src.utils import (  # noqa: E402
+    configure_dataset_paths,
+    configure_run_paths,
+    copy_config_file,
+    get_device,
+    get_git_commit,
+    load_config,
+    safe_torch_load,
+    save_json,
+    snapshot_config,
+    utc_now_iso,
+    write_notes,
+)
 from src.visualize import plot_sample_comparison  # noqa: E402
 
 
@@ -30,11 +42,21 @@ def main() -> None:
     parser.add_argument("--config", default="configs/default.yaml")
     parser.add_argument("--checkpoint", required=True)
     parser.add_argument("--split", default="test", choices=["train", "val", "test"])
+    parser.add_argument("--dataset-id", default=None, help="Read splits/stats from data/datasets/<dataset-id>.")
+    parser.add_argument("--run-id", default=None, help="Write evaluation outputs under outputs/runs/<run-id>.")
+    parser.add_argument("--metrics-name", default=None, help="Optional metrics filename without .json.")
     args = parser.parse_args()
 
     config = load_config(args.config)
+    configure_dataset_paths(config, args.dataset_id)
+    configure_run_paths(config, args.run_id)
     device = get_device(config["train"]["device"])
     stats = safe_torch_load(config["normalization"]["stats_path"])
+    run_dir = Path(config["paths"]["output_dir"]) if args.run_id else Path(config["paths"]["metrics_dir"]).parent
+    if args.run_id:
+        snapshot_config(config, run_dir)
+        copy_config_file(args.config, run_dir)
+        write_notes(run_dir / "notes.md", f"Run {args.run_id}")
     dataset = WindContextDataset(
         Path(config["paths"]["split_dir"]) / f"{args.split}.txt",
         config["normalization"]["stats_path"],
@@ -74,7 +96,31 @@ def main() -> None:
     results = {}
     for name, chunks in preds.items():
         results[name] = compute_metrics(torch.cat(chunks, dim=0), target, mask)
-    save_json(results, Path(config["paths"]["metrics_dir"]) / f"{args.split}_metrics.json")
+    metrics_dir = Path(config["paths"]["metrics_dir"])
+    checkpoint_stem = Path(args.checkpoint).stem
+    named_metrics = args.metrics_name or f"{args.split}_metrics_{checkpoint_stem}"
+    save_json(results, metrics_dir / f"{args.split}_metrics.json")
+    save_json(results, metrics_dir / f"{named_metrics}.json")
+    eval_manifest = {
+        "created_at_utc": utc_now_iso(),
+        "git_commit": get_git_commit(),
+        "config_path": str(args.config),
+        "checkpoint": args.checkpoint,
+        "split": args.split,
+        "dataset_id": args.dataset_id or config.get("dataset_id"),
+        "run_id": args.run_id or config.get("run_id"),
+        "metrics_files": [
+            str(metrics_dir / f"{args.split}_metrics.json"),
+            str(metrics_dir / f"{named_metrics}.json"),
+        ],
+        "paths": {
+            "split_dir": config["paths"]["split_dir"],
+            "stats_path": config["normalization"]["stats_path"],
+            "metrics_dir": config["paths"]["metrics_dir"],
+            "figure_dir": config["paths"]["figure_dir"],
+        },
+    }
+    save_json(eval_manifest, metrics_dir / f"{named_metrics}_manifest.json")
     print(results)
 
     if first_plot is not None:

@@ -26,6 +26,8 @@ data/processed/*
 data/processed/samples/*
 !data/processed/samples/.gitkeep
 data/splits/*.txt
+data/datasets/*
+!data/datasets/.gitkeep
 
 # Experiment outputs
 outputs/checkpoints/*
@@ -36,6 +38,8 @@ outputs/metrics/*
 !outputs/metrics/.gitkeep
 outputs/logs/*
 !outputs/logs/.gitkeep
+outputs/runs/*
+!outputs/runs/.gitkeep
 
 # Model and array artifacts
 *.pt
