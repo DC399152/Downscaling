@@ -63,11 +63,12 @@ def main() -> None:
         config["baseline"]["mode"],
         config["normalization"]["norm_method"],
         config["data"]["missing_value"],
+        bool(config.get("dataset", {}).get("use_mask_channels", True)),
     )
     loader = DataLoader(dataset, batch_size=int(config["train"]["batch_size"]), shuffle=False, num_workers=0)
     model = load_generator(args.checkpoint, config, device)
 
-    all_y, all_mask = [], []
+    all_y, all_mask, all_repeat_ref = [], [], []
     preds = {"repeat_baseline": [], "linear_baseline": [], "checkpoint_model": []}
     first_plot = None
     with torch.no_grad():
@@ -85,6 +86,7 @@ def main() -> None:
             mask_cpu = mask.cpu()
             all_y.append(y_den)
             all_mask.append(mask_cpu)
+            all_repeat_ref.append(repeat_den)
             preds["repeat_baseline"].append(repeat_den)
             preds["linear_baseline"].append(linear_den)
             preds["checkpoint_model"].append(pred_den)
@@ -93,9 +95,10 @@ def main() -> None:
 
     target = torch.cat(all_y, dim=0)
     mask = torch.cat(all_mask, dim=0)
+    repeat_ref = torch.cat(all_repeat_ref, dim=0)
     results = {}
     for name, chunks in preds.items():
-        results[name] = compute_metrics(torch.cat(chunks, dim=0), target, mask)
+        results[name] = compute_metrics(torch.cat(chunks, dim=0), target, mask, baseline=repeat_ref)
     metrics_dir = Path(config["paths"]["metrics_dir"])
     checkpoint_stem = Path(args.checkpoint).stem
     named_metrics = args.metrics_name or f"{args.split}_metrics_{checkpoint_stem}"

@@ -20,7 +20,49 @@ def _flatten_valid(pred: torch.Tensor, target: torch.Tensor, mask: torch.Tensor)
     return pred[mask], target[mask]
 
 
-def compute_metrics(pred: torch.Tensor, target: torch.Tensor, mask: torch.Tensor) -> dict[str, float]:
+def _safe_std(values: torch.Tensor) -> torch.Tensor:
+    if values.numel() < 2:
+        return values.new_tensor(float("nan"))
+    return values.std(unbiased=False)
+
+
+def _safe_corr(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    if a.numel() < 2:
+        return a.new_tensor(float("nan"))
+    a_centered = a - a.mean()
+    b_centered = b - b.mean()
+    denom = torch.sqrt((a_centered**2).mean() * (b_centered**2).mean()).clamp_min(1e-12)
+    return (a_centered * b_centered).mean() / denom
+
+
+def compute_residual_metrics(
+    pred: torch.Tensor,
+    target: torch.Tensor,
+    baseline: torch.Tensor,
+    mask: torch.Tensor,
+) -> dict[str, float]:
+    pred_residual = pred - baseline
+    true_residual = target - baseline
+    pred_v, true_v = _flatten_valid(pred_residual, true_residual, mask)
+    err = pred_v - true_v
+    pred_std = _safe_std(pred_v)
+    true_std = _safe_std(true_v)
+    return {
+        "Residual_MAE": torch.mean(torch.abs(err)).item() if err.numel() else float("nan"),
+        "Residual_RMSE": torch.sqrt(torch.mean(err**2)).item() if err.numel() else float("nan"),
+        "Residual_STD_True": true_std.item(),
+        "Residual_STD_Pred": pred_std.item(),
+        "Residual_STD_Ratio": (pred_std / true_std.clamp_min(1e-12)).item(),
+        "Residual_Correlation": _safe_corr(pred_v, true_v).item(),
+    }
+
+
+def compute_metrics(
+    pred: torch.Tensor,
+    target: torch.Tensor,
+    mask: torch.Tensor,
+    baseline: torch.Tensor | None = None,
+) -> dict[str, float]:
     pred_v, target_v = _flatten_valid(pred, target, mask)
     err = pred_v - target_v
     mae = torch.mean(torch.abs(err)).item() if err.numel() else float("nan")
@@ -42,7 +84,7 @@ def compute_metrics(pred: torch.Tensor, target: torch.Tensor, mask: torch.Tensor
     hg_err = torch.abs((speed_pred[:, 1:, :] - speed_pred[:, :-1, :]) - (speed_target[:, 1:, :] - speed_target[:, :-1, :]))
 
     quantiles = np.percentile(speed_err.detach().cpu().numpy(), [90, 95, 99]) if speed_err.numel() else [np.nan] * 3
-    return {
+    results = {
         "MAE": mae,
         "RMSE": rmse,
         "R2": r2,
@@ -55,3 +97,6 @@ def compute_metrics(pred: torch.Tensor, target: torch.Tensor, mask: torch.Tensor
         "P95_speed_error": float(quantiles[1]),
         "P99_speed_error": float(quantiles[2]),
     }
+    if baseline is not None:
+        results.update(compute_residual_metrics(pred, target, baseline, mask))
+    return results

@@ -13,9 +13,15 @@ class WindProfileDiscriminator(nn.Module):
         context_hours: int = 5,
         norm_type: str = "batch",
         noise_std: float = 0.01,
+        context_alignment: str = "centered",
     ) -> None:
         super().__init__()
-        self.center_idx = context_hours // 2
+        if context_alignment == "causal_last":
+            self.center_idx = context_hours - 1
+        elif context_alignment == "centered":
+            self.center_idx = context_hours // 2
+        else:
+            raise ValueError(f"Unsupported context_alignment: {context_alignment}")
         self.noise_std = noise_std
         self.net = nn.Sequential(
             nn.Conv2d(4, base_channels, kernel_size=3, padding=1),

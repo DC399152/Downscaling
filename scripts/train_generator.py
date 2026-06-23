@@ -37,6 +37,7 @@ def make_loader(config: dict, split: str, shuffle: bool) -> DataLoader:
         config["baseline"]["mode"],
         config["normalization"]["norm_method"],
         config["data"]["missing_value"],
+        bool(config.get("dataset", {}).get("use_mask_channels", True)),
     )
     return DataLoader(
         ds,
@@ -47,9 +48,34 @@ def make_loader(config: dict, split: str, shuffle: bool) -> DataLoader:
     )
 
 
+def compute_train_residual_stats(loader: DataLoader) -> tuple[torch.Tensor, torch.Tensor]:
+    sums = None
+    counts = None
+    for batch in tqdm(loader, leave=False, desc="residual stats mean"):
+        residual = batch["y"] - batch["baseline"]
+        mask = batch["mask"].bool()
+        mask_f = mask.to(residual.dtype)
+        batch_sum = (residual * mask_f).sum(dim=(0, 2, 3))
+        batch_count = mask_f.sum(dim=(0, 2, 3))
+        sums = batch_sum if sums is None else sums + batch_sum
+        counts = batch_count if counts is None else counts + batch_count
+    if sums is None or counts is None:
+        raise ValueError("Cannot compute residual stats from an empty training loader.")
+    mean = sums / counts.clamp_min(1.0)
+
+    sq_sums = torch.zeros_like(mean)
+    for batch in tqdm(loader, leave=False, desc="residual stats std"):
+        residual = batch["y"] - batch["baseline"]
+        mask = batch["mask"].bool()
+        centered = residual - mean.view(1, -1, 1, 1)
+        sq_sums += ((centered**2) * mask.to(residual.dtype)).sum(dim=(0, 2, 3))
+    std = torch.sqrt(sq_sums / counts.clamp_min(1.0)).clamp_min(1e-6)
+    return mean, std
+
+
 def run_epoch(model, loader, optimizer, device, config, train: bool) -> dict[str, float]:
     model.train(train)
-    totals = {"loss": 0.0, "l1": 0.0, "mse": 0.0, "cons": 0.0, "tgrad": 0.0, "hgrad": 0.0}
+    totals = {"loss": 0.0, "l1": 0.0, "mse": 0.0, "cons": 0.0, "tgrad": 0.0, "hgrad": 0.0, "res": 0.0, "res_z": 0.0}
     n = 0
     for batch in tqdm(loader, leave=False):
         x = batch["x"].to(device)
@@ -59,7 +85,7 @@ def run_epoch(model, loader, optimizer, device, config, train: bool) -> dict[str
         x_valid_mask = batch["x_valid_mask"].to(device)
         baseline = batch["baseline"].to(device)
         with torch.set_grad_enabled(train):
-            pred, _ = model(x, baseline)
+            pred, residual = model(x, baseline)
             loss, parts = generator_pretrain_loss(
                 pred,
                 y,
@@ -67,6 +93,11 @@ def run_epoch(model, loader, optimizer, device, config, train: bool) -> dict[str
                 mask,
                 config["loss"],
                 x_valid_mask,
+                residual,
+                baseline,
+                getattr(model, "residual_mean", None),
+                getattr(model, "residual_std", None),
+                getattr(model, "residual_mode", "direct"),
             )
             if train:
                 optimizer.zero_grad(set_to_none=True)
@@ -90,6 +121,7 @@ def main() -> None:
     config = load_config(args.config)
     configure_dataset_paths(config, args.dataset_id)
     configure_run_paths(config, args.run_id)
+    config["loss"]["context_alignment"] = config["data"].get("context_alignment", "centered")
     set_seed(int(config["seed"]))
     ensure_dirs(config)
     device = get_device(config["train"]["device"])
@@ -123,6 +155,17 @@ def main() -> None:
     train_loader = make_loader(config, "train", True)
     val_loader = make_loader(config, "val", False)
     model = ContextWindGenerator(**config["model"]).to(device)
+    if config["model"].get("residual_mode", "direct") == "z_score":
+        residual_mean, residual_std = compute_train_residual_stats(make_loader(config, "train", False))
+        model.set_residual_stats(residual_mean.to(device), residual_std.to(device))
+        residual_stats = {
+            "space": "normalized_y_minus_normalized_baseline",
+            "residual_mean": [float(x) for x in residual_mean.tolist()],
+            "residual_std": [float(x) for x in residual_std.tolist()],
+        }
+        save_json(residual_stats, Path(config["paths"]["metrics_dir"]) / "residual_stats.json")
+        run_manifest["residual_stats"] = residual_stats
+        print(f"residual_mean={residual_stats['residual_mean']} residual_std={residual_stats['residual_std']}")
     optimizer = torch.optim.AdamW(
         model.parameters(),
         lr=float(config["train"]["lr_g"]),

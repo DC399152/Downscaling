@@ -47,10 +47,11 @@ def hourly_consistency_loss(
     mask: torch.Tensor,
     x_valid_mask: torch.Tensor | None = None,
     mode: str = "mean",
+    context_alignment: str = "centered",
 ) -> torch.Tensor:
     if mode != "mean":
         raise ValueError(f"Unsupported hourly consistency mode: {mode}")
-    center_idx = x_hourly_y_space.shape[-1] // 2
+    center_idx = x_hourly_y_space.shape[-1] - 1 if context_alignment == "causal_last" else x_hourly_y_space.shape[-1] // 2
     pred_hourly = pred.mean(dim=-1)
     x_center = x_hourly_y_space[:, : pred.shape[1], :, center_idx]
     valid_ratio = mask.float().mean(dim=-1)
@@ -67,6 +68,11 @@ def generator_pretrain_loss(
     mask: torch.Tensor,
     weights: dict,
     x_valid_mask: torch.Tensor | None = None,
+    residual: torch.Tensor | None = None,
+    baseline: torch.Tensor | None = None,
+    residual_mean: torch.Tensor | None = None,
+    residual_std: torch.Tensor | None = None,
+    residual_mode: str = "direct",
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
     l1 = masked_l1(pred, target, mask)
     mse = masked_mse(pred, target, mask)
@@ -76,17 +82,35 @@ def generator_pretrain_loss(
         mask,
         x_valid_mask,
         weights.get("hourly_consistency_mode", "mean"),
+        weights.get("context_alignment", "centered"),
     )
     tgrad = masked_time_gradient_l1(pred, target, mask)
     hgrad = masked_height_gradient_l1(pred, target, mask)
+    res_z = pred.new_tensor(0.0)
+    if residual is not None and baseline is not None and residual_mode == "z_score":
+        if residual_mean is None or residual_std is None:
+            raise ValueError("residual_mean and residual_std are required when residual_mode='z_score'.")
+        true_residual = target - baseline
+        true_residual_z = (true_residual - residual_mean.to(true_residual.device, true_residual.dtype)) / residual_std.to(
+            true_residual.device, true_residual.dtype
+        ).clamp_min(1e-6)
+        res = masked_l1(pred, target, mask)
+        res_z = masked_l1(residual, true_residual_z, mask)
+    elif residual is not None and baseline is not None:
+        true_residual = target - baseline
+        res = masked_l1(residual, true_residual, mask)
+    else:
+        res = pred.new_tensor(0.0)
     total = (
         float(weights["lambda_l1"]) * l1
         + float(weights["lambda_mse"]) * mse
         + float(weights["lambda_cons"]) * cons
         + float(weights["lambda_tgrad"]) * tgrad
         + float(weights["lambda_hgrad"]) * hgrad
+        + float(weights.get("lambda_res", 0.0)) * res
+        + float(weights.get("lambda_res_z", 0.0)) * res_z
     )
-    return total, {"l1": l1, "mse": mse, "cons": cons, "tgrad": tgrad, "hgrad": hgrad}
+    return total, {"l1": l1, "mse": mse, "cons": cons, "tgrad": tgrad, "hgrad": hgrad, "res": res, "res_z": res_z}
 
 
 def discriminator_loss(real_logits: torch.Tensor, fake_logits: torch.Tensor) -> torch.Tensor:

@@ -17,12 +17,14 @@ class WindContextDataset(Dataset):
         baseline_mode: str = "repeat",
         norm_method: str = "z_score",
         missing_value: float = -999.0,
+        use_mask_channels: bool = True,
     ) -> None:
         with open(split_file, "r", encoding="utf-8") as f:
             self.sample_paths = [line.strip() for line in f if line.strip()]
         self.baseline_mode = baseline_mode
         self.norm_method = norm_method
         self.missing_value = float(missing_value)
+        self.use_mask_channels = bool(use_mask_channels)
         self.stats = safe_torch_load(stats_path) if stats_path and Path(stats_path).exists() else None
 
     def __len__(self) -> int:
@@ -100,9 +102,10 @@ class WindContextDataset(Dataset):
         baseline_linear = sample["baseline_linear"].float()
         baseline_raw = baseline_repeat if self.baseline_mode == "repeat" else baseline_linear
         x_normalized = self._normalize_x(x, x_mask)
-        x_with_mask = torch.cat([x_normalized, x_mask.float()], dim=0)
+        x_input = torch.cat([x_normalized, x_mask.float()], dim=0) if self.use_mask_channels else x_normalized
         x_y_space = self._normalize_x_in_y_space(x, x_mask)
-        center_idx = x_mask.shape[-1] // 2
+        context_alignment = sample.get("context_alignment", "centered")
+        center_idx = x_mask.shape[-1] - 1 if context_alignment == "causal_last" else x_mask.shape[-1] // 2
         repeat_mask = x_mask[:, :, center_idx : center_idx + 1].expand_as(baseline_repeat)
         if center_idx + 1 < x_mask.shape[-1]:
             linear_base_mask = x_mask[:, :, center_idx] & x_mask[:, :, center_idx + 1]
@@ -112,7 +115,7 @@ class WindContextDataset(Dataset):
         baseline_mask = repeat_mask if self.baseline_mode == "repeat" else linear_mask
 
         return {
-            "x": x_with_mask,
+            "x": x_input,
             "x_y_space": x_y_space,
             "y": self._normalize_y_like(y, mask),
             "mask": mask,

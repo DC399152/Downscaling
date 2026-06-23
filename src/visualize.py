@@ -26,7 +26,7 @@ def plot_loss_curves(history: dict, output_path: str | Path) -> None:
 def _heatmap(ax, data: np.ndarray, title: str, cmap: str = "viridis") -> None:
     im = ax.imshow(data, aspect="auto", origin="lower", cmap=cmap)
     ax.set_title(title)
-    ax.set_xlabel("10 min step")
+    ax.set_xlabel("target step")
     ax.set_ylabel("height index")
     plt.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
 
@@ -67,7 +67,7 @@ def plot_sample_comparison(
     ax.plot(pred[0, h_idx], label="pred U")
     ax.plot(repeat[0, h_idx], label="repeat U", linestyle="--")
     ax.plot(linear[0, h_idx], label="linear U", linestyle=":")
-    ax.set_xlabel("10 min step")
+    ax.set_xlabel("target step")
     ax.set_ylabel("wind component")
     ax.legend(ncol=2)
     fig.tight_layout()

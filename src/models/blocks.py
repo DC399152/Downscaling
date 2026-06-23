@@ -64,6 +64,42 @@ class ResBlock2D(nn.Module):
         return self.relu(out + residual)
 
 
+class TemporalConvBlock(nn.Module):
+    def __init__(
+        self,
+        channels: int,
+        norm_type: str = "batch",
+        kernel_size: int = 5,
+        dilation: int = 1,
+    ) -> None:
+        super().__init__()
+        if kernel_size % 2 == 0:
+            raise ValueError("TemporalConvBlock kernel_size must be odd to preserve time length.")
+        padding = (0, (kernel_size // 2) * dilation)
+        self.conv1 = nn.Conv2d(
+            channels,
+            channels,
+            kernel_size=(1, kernel_size),
+            padding=padding,
+            dilation=(1, dilation),
+        )
+        self.norm1 = make_norm(channels, norm_type)
+        self.conv2 = nn.Conv2d(
+            channels,
+            channels,
+            kernel_size=(1, kernel_size),
+            padding=padding,
+            dilation=(1, dilation),
+        )
+        self.norm2 = make_norm(channels, norm_type)
+        self.relu = nn.ReLU(inplace=True)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        out = self.relu(self.norm1(self.conv1(x)))
+        out = self.norm2(self.conv2(out))
+        return self.relu(out + x)
+
+
 class DownBlock2D(nn.Module):
     def __init__(
         self,

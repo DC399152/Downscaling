@@ -38,6 +38,7 @@ def make_loader(config: dict, split: str, shuffle: bool) -> DataLoader:
         config["baseline"]["mode"],
         config["normalization"]["norm_method"],
         config["data"]["missing_value"],
+        bool(config.get("dataset", {}).get("use_mask_channels", True)),
     )
     return DataLoader(ds, batch_size=int(config["train"]["batch_size"]), shuffle=shuffle, num_workers=int(config["train"]["num_workers"]))
 
@@ -54,7 +55,7 @@ def validate(generator, loader, device, config) -> float:
             x_y_space = batch["x_y_space"].to(device)
             x_valid_mask = batch["x_valid_mask"].to(device)
             baseline = batch["baseline"].to(device)
-            pred, _ = generator(x, baseline)
+            pred, residual = generator(x, baseline)
             loss, _ = generator_pretrain_loss(
                 pred,
                 y,
@@ -62,6 +63,8 @@ def validate(generator, loader, device, config) -> float:
                 mask,
                 config["loss"],
                 x_valid_mask,
+                residual,
+                baseline,
             )
             total += float(loss) * x.shape[0]
             n += x.shape[0]
@@ -78,6 +81,7 @@ def main() -> None:
     config = load_config(args.config)
     configure_dataset_paths(config, args.dataset_id)
     configure_run_paths(config, args.run_id)
+    config["loss"]["context_alignment"] = config["data"].get("context_alignment", "centered")
     set_seed(int(config["seed"]))
     ensure_dirs(config)
     device = get_device(config["train"]["device"])
@@ -120,6 +124,7 @@ def main() -> None:
         context_hours=int(config["model"]["context_hours"]),
         norm_type=config["model"]["norm_type"],
         noise_std=float(config["discriminator"]["noise_std"]),
+        context_alignment=config["data"].get("context_alignment", "centered"),
     ).to(device)
     opt_g = torch.optim.AdamW(generator.parameters(), lr=float(config["train"]["lr_g"]), weight_decay=float(config["train"]["weight_decay"]))
     opt_d = torch.optim.AdamW(discriminator.parameters(), lr=float(config["train"]["lr_d"]), weight_decay=float(config["train"]["weight_decay"]))
@@ -152,7 +157,7 @@ def main() -> None:
             torch.nn.utils.clip_grad_norm_(discriminator.parameters(), float(config["train"]["grad_clip"]))
             opt_d.step()
 
-            fake, _ = generator(x, baseline)
+            fake, residual = generator(x, baseline)
             fake_logits = discriminator(x, fake)
             pre_loss, _ = generator_pretrain_loss(
                 fake,
@@ -161,6 +166,8 @@ def main() -> None:
                 mask,
                 config["loss"],
                 x_valid_mask,
+                residual,
+                baseline,
             )
             adv = adversarial_generator_loss(fake_logits)
             loss_g = pre_loss + float(config["loss"]["lambda_adv"]) * adv

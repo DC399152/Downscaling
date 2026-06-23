@@ -1,0 +1,82 @@
+project_name: "ContextWindGAN"
+seed: 42
+
+paths:
+  raw_dir: "C:/Users/DC/Desktop/dufeng"
+  processed_dir: "./data/processed"
+  samples_dir: "./data/processed/samples"
+  split_dir: "./data/splits"
+  output_dir: "./outputs"
+  checkpoint_dir: "./outputs/checkpoints"
+  figure_dir: "./outputs/figures"
+  metrics_dir: "./outputs/metrics"
+
+data:
+  input_variables: ["u", "v"]
+  target_variables: ["u", "v"]
+  selected_heights: [10, 70, 90, 150, 210, 290]
+  source_column_heights: [10, 70, 90, 150, 210, 290]
+  height_reference: "dufeng_excel_columns"
+  missing_value: -999.0
+  context_hours: 6
+  context_alignment: "causal_last"
+  target_steps: 6
+  target_resolution_minutes: 10
+  min_valid_ratio_x: 1.0
+  min_valid_ratio_y: 1.0
+  station_id: "H224BDC2550147"
+
+dataset:
+  use_mask_channels: false
+
+split:
+  train_ratio: 0.8
+  val_ratio: 0.1
+  test_ratio: 0.1
+  split_by_unique_time: true
+
+normalization:
+  norm_method: "z_score"
+  stats_path: "./data/processed/norm_stats.pt"
+
+baseline:
+  mode: "repeat"
+
+model:
+  in_channels: 2
+  out_channels: 2
+  base_channels: 64
+  context_hours: 6
+  target_steps: 6
+  norm_type: "instance"
+  context_alignment: "causal_last"
+
+discriminator:
+  in_channels: 4
+  base_channels: 64
+  patch_gan: true
+  noise_std: 0.01
+
+loss:
+  lambda_l1: 10.0
+  lambda_mse: 1.0
+  lambda_cons: 1.0
+  lambda_tgrad: 1.0
+  lambda_hgrad: 1.0
+  lambda_res: 2.0
+  lambda_res_z: 0.0
+  lambda_adv: 0.05
+  hourly_consistency_mode: "mean"
+  context_alignment: "causal_last"
+
+train:
+  batch_size: 32
+  epochs_pretrain: 80
+  epochs_gan: 50
+  lr_g: 0.0001
+  lr_d: 0.00005
+  weight_decay: 0.00001
+  patience: 10
+  num_workers: 4
+  device: "cuda"
+  grad_clip: 1.0

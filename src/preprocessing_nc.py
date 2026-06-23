@@ -382,6 +382,7 @@ def _save_sequence_sample(
             "target_10min_start_index": int(target_indices[0]),
             "target_10min_end_index_exclusive": int(target_indices[-1] + 1),
             "center_time": center_time,
+            "context_alignment": data_cfg.get("context_alignment", "centered"),
             "context_times": context_times,
             "target_times": target_times,
             "source_3600s_files": source_3600s_files,
@@ -416,8 +417,22 @@ def build_samples_from_sequence(
     missing_value = float(data_cfg["missing_value"])
     context_hours = int(data_cfg["context_hours"])
     target_steps = int(data_cfg["target_steps"])
-    half_context = context_hours // 2
-    center_idx = half_context
+    context_alignment = data_cfg.get("context_alignment", "centered")
+    if context_alignment == "causal_last":
+        center_idx = context_hours - 1
+        hour_offsets = [
+            np.timedelta64(offset, "h") for offset in range(-(context_hours - 1), 1)
+        ]
+    elif context_alignment == "centered":
+        if context_hours % 2 == 0:
+            raise ValueError("context_hours must be odd when context_alignment='centered'.")
+        half_context = context_hours // 2
+        center_idx = half_context
+        hour_offsets = [
+            np.timedelta64(offset, "h") for offset in range(-half_context, half_context + 1)
+        ]
+    else:
+        raise ValueError(f"Unsupported context_alignment: {context_alignment}")
     samples_dir = Path(samples_dir)
     samples_dir.mkdir(parents=True, exist_ok=True)
 
@@ -479,9 +494,6 @@ def build_samples_from_sequence(
             seq["ten_sources"].extend([str(path_600)] * len(ten_times))
 
     records: list[SampleRecord] = []
-    hour_offsets = [
-        np.timedelta64(offset, "h") for offset in range(-half_context, half_context + 1)
-    ]
     target_offsets = [
         np.timedelta64(-10 * (target_steps - 1 - i), "m") for i in range(target_steps)
     ]
