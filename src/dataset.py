@@ -18,6 +18,7 @@ class WindContextDataset(Dataset):
         norm_method: str = "z_score",
         missing_value: float = -999.0,
         use_mask_channels: bool = True,
+        use_era5: bool = False,
     ) -> None:
         with open(split_file, "r", encoding="utf-8") as f:
             self.sample_paths = [line.strip() for line in f if line.strip()]
@@ -25,6 +26,7 @@ class WindContextDataset(Dataset):
         self.norm_method = norm_method
         self.missing_value = float(missing_value)
         self.use_mask_channels = bool(use_mask_channels)
+        self.use_era5 = bool(use_era5)
         self.stats = safe_torch_load(stats_path) if stats_path and Path(stats_path).exists() else None
 
     def __len__(self) -> int:
@@ -92,6 +94,16 @@ class WindContextDataset(Dataset):
             return (clean - mean) / std
         raise ValueError(f"Unsupported norm_method: {self.norm_method}")
 
+    def _normalize_era5(self, era5: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+        if self.norm_method == "none":
+            return torch.where(mask, era5, torch.zeros_like(era5))
+        if self.norm_method == "z_score":
+            mean = self.stats["era5_mean"].view(-1, 1, 1)
+            std = self.stats["era5_std"].view(-1, 1, 1).clamp_min(1e-6)
+            clean = torch.where(mask, era5, mean.expand_as(era5))
+            return (clean - mean) / std
+        raise ValueError(f"ERA5 normalization only supports norm_method='none' or 'z_score', got {self.norm_method}")
+
     def __getitem__(self, index: int) -> Dict[str, Any]:
         sample = safe_torch_load(self.sample_paths[index])
         x = sample["X_hourly"].float()
@@ -114,7 +126,7 @@ class WindContextDataset(Dataset):
             linear_mask = repeat_mask
         baseline_mask = repeat_mask if self.baseline_mode == "repeat" else linear_mask
 
-        return {
+        item = {
             "x": x_input,
             "x_y_space": x_y_space,
             "y": self._normalize_y_like(y, mask),
@@ -129,3 +141,11 @@ class WindContextDataset(Dataset):
             "center_time": sample["center_time"],
             "station_id": sample["station_id"],
         }
+        if self.use_era5:
+            if "era5_pressure" not in sample:
+                raise KeyError(f"Sample does not contain era5_pressure: {self.sample_paths[index]}")
+            era5 = sample["era5_pressure"].float()
+            era5_mask = sample.get("era5_valid_mask", torch.isfinite(era5)).bool()
+            item["era5"] = self._normalize_era5(era5, era5_mask)
+            item["era5_mask"] = era5_mask
+        return item

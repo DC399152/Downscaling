@@ -32,6 +32,17 @@ def masked_time_gradient_l1(pred: torch.Tensor, target: torch.Tensor, mask: torc
     return masked_l1(grad_pred, grad_target, grad_mask)
 
 
+def masked_fluctuation_l1(pred: torch.Tensor, target: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    """Compare within-sequence anomalies after removing each series' masked time mean."""
+    mask_f = mask.to(pred.dtype)
+    count = mask_f.sum(dim=-1, keepdim=True).clamp_min(1.0)
+    pred_mean = (pred * mask_f).sum(dim=-1, keepdim=True) / count
+    target_mean = (target * mask_f).sum(dim=-1, keepdim=True) / count
+    pred_fluct = pred - pred_mean
+    target_fluct = target - target_mean
+    return masked_l1(pred_fluct, target_fluct, mask)
+
+
 def masked_height_gradient_l1(pred: torch.Tensor, target: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
     if pred.shape[-2] < 2:
         return pred.new_tensor(0.0)
@@ -111,6 +122,30 @@ def generator_pretrain_loss(
         + float(weights.get("lambda_res_z", 0.0)) * res_z
     )
     return total, {"l1": l1, "mse": mse, "cons": cons, "tgrad": tgrad, "hgrad": hgrad, "res": res, "res_z": res_z}
+
+
+def mlp_baseline_loss(
+    pred: torch.Tensor,
+    target: torch.Tensor,
+    mask: torch.Tensor,
+    weights: dict | None = None,
+) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+    weights = weights or {"type": "masked_l1"}
+    loss_type = weights.get("type", "masked_l1")
+    l1 = masked_l1(pred, target, mask)
+    if loss_type in ("masked_l1", "l1"):
+        return l1, {"l1": l1}
+    if loss_type != "shape_aware":
+        raise ValueError(f"Unsupported mlp_loss.type: {loss_type}")
+
+    fluct = masked_fluctuation_l1(pred, target, mask)
+    tgrad = masked_time_gradient_l1(pred, target, mask)
+    total = (
+        float(weights.get("lambda_l1", 1.0)) * l1
+        + float(weights.get("lambda_fluct", 0.5)) * fluct
+        + float(weights.get("lambda_tgrad", 0.2)) * tgrad
+    )
+    return total, {"l1": l1, "fluct": fluct, "tgrad": tgrad}
 
 
 def discriminator_loss(real_logits: torch.Tensor, fake_logits: torch.Tensor) -> torch.Tensor:

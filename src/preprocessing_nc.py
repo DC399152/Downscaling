@@ -8,6 +8,8 @@ from typing import Any, Dict, Iterable
 import numpy as np
 import torch
 
+from .data_sources.era5_pressure import ERA5PressureNearest
+
 
 @dataclass
 class SampleRecord:
@@ -352,6 +354,7 @@ def _save_sequence_sample(
     source_600s_files: list[str],
     height_meta: Dict[str, Any],
     data_cfg: Dict[str, Any],
+    auxiliary_payload: Dict[str, Any] | None = None,
 ) -> None:
     x_center = x_hourly[:, :, center_idx : center_idx + 1]
     baseline_repeat = np.repeat(x_center, target_steps, axis=-1)
@@ -365,8 +368,7 @@ def _save_sequence_sample(
     else:
         baseline_linear = baseline_repeat.copy()
 
-    torch.save(
-        {
+    sample = {
             "X_hourly": torch.from_numpy(x_hourly).float(),
             "Y_10min": torch.from_numpy(y_10min).float(),
             "valid_mask": torch.from_numpy(y_mask).bool(),
@@ -401,9 +403,15 @@ def _save_sequence_sample(
             "station_lon": height_meta["station_lon"],
             "height_offset_to_true_agl": height_meta["height_offset_to_true_agl"],
             "channel_names": ["u", "v"],
-        },
-        sample_path,
-    )
+    }
+    if auxiliary_payload:
+        for key, value in auxiliary_payload.items():
+            if isinstance(value, np.ndarray):
+                tensor = torch.from_numpy(value)
+                sample[key] = tensor.bool() if value.dtype == bool else tensor.float()
+            else:
+                sample[key] = value
+    torch.save(sample, sample_path)
 
 
 def build_samples_from_sequence(
@@ -435,6 +443,14 @@ def build_samples_from_sequence(
         raise ValueError(f"Unsupported context_alignment: {context_alignment}")
     samples_dir = Path(samples_dir)
     samples_dir.mkdir(parents=True, exist_ok=True)
+    auxiliary_cfg = config.get("auxiliary", {})
+    era5_reader = None
+    if auxiliary_cfg.get("use_era5", False):
+        era5_reader = ERA5PressureNearest(
+            auxiliary_cfg["era5_dir"],
+            auxiliary_cfg.get("era5_variables", ["t", "r"]),
+            auxiliary_cfg.get("era5_pressure_levels"),
+        )
 
     if not pairs:
         return []
@@ -554,6 +570,19 @@ def build_samples_from_sequence(
             context_times = [_time_string(time) for time in context_times_values]
             target_times = [_time_string(time) for time in target_times_values]
             center_hour_index = int(seq["hour_local_indices"][global_hour_index])
+            auxiliary_payload = None
+            if era5_reader is not None:
+                station_lat = seq["height_meta"].get("station_lat")
+                station_lon = seq["height_meta"].get("station_lon")
+                if station_lat is None or station_lon is None:
+                    continue
+                auxiliary_payload = era5_reader.extract_context(
+                    latitude=float(station_lat),
+                    longitude=float(station_lon),
+                    context_times=context_times,
+                )
+                if auxiliary_payload is None:
+                    continue
 
             _save_sequence_sample(
                 sample_path=sample_path,
@@ -576,6 +605,7 @@ def build_samples_from_sequence(
                 source_600s_files=source_600s_files,
                 height_meta=seq["height_meta"],
                 data_cfg=data_cfg,
+                auxiliary_payload=auxiliary_payload,
             )
             records.append(SampleRecord(str(sample_path), center_time))
     return records
@@ -616,6 +646,11 @@ def compute_normalization_stats(train_paths: list[str], stats_path: str | Path, 
     y_sq = torch.zeros(2, dtype=torch.float64)
     x_count = torch.zeros(2, dtype=torch.float64)
     y_count = torch.zeros(2, dtype=torch.float64)
+    era5_sum = None
+    era5_sq = None
+    era5_count = None
+    era5_variables = None
+    era5_pressure_levels = None
 
     for path in train_paths:
         sample = torch.load(path, map_location="cpu", weights_only=False)
@@ -632,6 +667,21 @@ def compute_normalization_stats(train_paths: list[str], stats_path: str | Path, 
             y_sq[c] += (yv * yv).sum()
             x_count[c] += xv.numel()
             y_count[c] += yv.numel()
+        if "era5_pressure" in sample:
+            era5 = sample["era5_pressure"].double()
+            era5_mask = sample.get("era5_valid_mask", torch.isfinite(era5)).bool() & torch.isfinite(era5)
+            if era5_sum is None:
+                n_era5_vars = era5.shape[0]
+                era5_sum = torch.zeros(n_era5_vars, dtype=torch.float64)
+                era5_sq = torch.zeros(n_era5_vars, dtype=torch.float64)
+                era5_count = torch.zeros(n_era5_vars, dtype=torch.float64)
+                era5_variables = sample.get("era5_variables")
+                era5_pressure_levels = sample.get("era5_pressure_levels")
+            for c in range(era5.shape[0]):
+                values = era5[c][era5_mask[c]]
+                era5_sum[c] += values.sum()
+                era5_sq[c] += (values * values).sum()
+                era5_count[c] += values.numel()
 
     x_mean = x_sum / x_count.clamp_min(1)
     y_mean = y_sum / y_count.clamp_min(1)
@@ -644,6 +694,17 @@ def compute_normalization_stats(train_paths: list[str], stats_path: str | Path, 
         "y_std": torch.sqrt(y_var.clamp_min(1e-12)).float(),
         "channel_names": ["u", "v"],
     }
+    if era5_sum is not None and era5_sq is not None and era5_count is not None:
+        era5_mean = era5_sum / era5_count.clamp_min(1)
+        era5_var = era5_sq / era5_count.clamp_min(1) - era5_mean * era5_mean
+        stats.update(
+            {
+                "era5_mean": era5_mean.float(),
+                "era5_std": torch.sqrt(era5_var.clamp_min(1e-12)).float(),
+                "era5_variables": era5_variables,
+                "era5_pressure_levels": era5_pressure_levels,
+            }
+        )
     stats_path = Path(stats_path)
     stats_path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(stats, stats_path)
