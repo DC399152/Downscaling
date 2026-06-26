@@ -11,7 +11,7 @@ sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 from src.dataset import WindContextDataset  # noqa: E402
 from src.metrics import compute_metrics, denormalize_y  # noqa: E402
-from src.models import ContextWindGenerator, MLPBaseline  # noqa: E402
+from src.models import ContextWindGenerator, MLPBaseline, TemporalResidualUNetGenerator  # noqa: E402
 from src.utils import (  # noqa: E402
     configure_dataset_paths,
     configure_run_paths,
@@ -33,12 +33,6 @@ def _mlp_kwargs(config: dict) -> dict:
     for key in ("model_type", "lr", "epochs", "patience", "checkpoint", "freeze"):
         mlp_cfg.pop(key, None)
     return mlp_cfg
-
-
-def _generator_kwargs(config: dict) -> dict:
-    model_cfg = dict(config["model"])
-    model_cfg.pop("generator_type", None)
-    return model_cfg
 
 
 def make_generator_input(x: torch.Tensor, coarse: torch.Tensor, config: dict) -> torch.Tensor:
@@ -66,8 +60,18 @@ def load_frozen_mlp(config: dict, device: torch.device) -> MLPBaseline:
     return mlp
 
 
-def load_generator(checkpoint_path: str, config: dict, device: torch.device) -> ContextWindGenerator:
-    generator = ContextWindGenerator(**_generator_kwargs(config)).to(device)
+def build_generator(config: dict, device: torch.device) -> torch.nn.Module:
+    model_cfg = dict(config["model"])
+    generator_type = model_cfg.pop("generator_type", "context")
+    if generator_type in ("context", "context_wind_generator", "mlp_residual"):
+        return ContextWindGenerator(**model_cfg).to(device)
+    if generator_type in ("temporal_resunet", "temporal_residual_unet"):
+        return TemporalResidualUNetGenerator(**model_cfg).to(device)
+    raise ValueError(f"Unsupported model.generator_type: {generator_type}")
+
+
+def load_generator(checkpoint_path: str, config: dict, device: torch.device) -> torch.nn.Module:
+    generator = build_generator(config, device)
     ckpt = safe_torch_load(checkpoint_path, device)
     state = ckpt.get("generator") or ckpt.get("model") or ckpt
     generator.load_state_dict(state)
@@ -165,7 +169,7 @@ def main() -> None:
             "metrics_dir": config["paths"]["metrics_dir"],
             "figure_dir": config["paths"]["figure_dir"],
         },
-        "model": "Frozen MLPBaseline + ContextWindGenerator residual",
+        "model": f"Frozen MLPBaseline + {config['model'].get('generator_type', 'context')} residual",
     }
     save_json(eval_manifest, metrics_dir / f"{named_metrics}_manifest.json")
     print(results)

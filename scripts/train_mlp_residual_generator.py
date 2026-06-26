@@ -12,7 +12,7 @@ sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 from src.dataset import WindContextDataset  # noqa: E402
 from src.losses import mlp_baseline_loss  # noqa: E402
-from src.models import ContextWindGenerator, MLPBaseline  # noqa: E402
+from src.models import ContextWindGenerator, MLPBaseline, TemporalResidualUNetGenerator  # noqa: E402
 from src.utils import (  # noqa: E402
     configure_dataset_paths,
     configure_run_paths,
@@ -69,10 +69,14 @@ def load_frozen_mlp(config: dict, device: torch.device) -> MLPBaseline:
     return mlp
 
 
-def _generator_kwargs(config: dict) -> dict:
+def build_generator(config: dict, device: torch.device) -> torch.nn.Module:
     model_cfg = dict(config["model"])
-    model_cfg.pop("generator_type", None)
-    return model_cfg
+    generator_type = model_cfg.pop("generator_type", "context")
+    if generator_type in ("context", "context_wind_generator", "mlp_residual"):
+        return ContextWindGenerator(**model_cfg).to(device)
+    if generator_type in ("temporal_resunet", "temporal_residual_unet"):
+        return TemporalResidualUNetGenerator(**model_cfg).to(device)
+    raise ValueError(f"Unsupported model.generator_type: {generator_type}")
 
 
 def make_generator_input(x: torch.Tensor, coarse: torch.Tensor, config: dict) -> torch.Tensor:
@@ -89,9 +93,18 @@ def make_generator_input(x: torch.Tensor, coarse: torch.Tensor, config: dict) ->
     raise ValueError(f"Unsupported refiner.input_mode: {input_mode}")
 
 
+def loss_config(config: dict) -> dict | None:
+    cfg = config.get("mlp_loss")
+    if cfg is None:
+        return None
+    cfg = dict(cfg)
+    cfg.setdefault("shear_heights", config["data"]["selected_heights"])
+    return cfg
+
+
 def run_epoch(
     mlp: MLPBaseline,
-    generator: ContextWindGenerator,
+    generator: torch.nn.Module,
     loader: DataLoader,
     optimizer: torch.optim.Optimizer | None,
     device: torch.device,
@@ -111,7 +124,7 @@ def run_epoch(
         with torch.set_grad_enabled(train):
             generator_input = make_generator_input(x, coarse, config)
             pred, residual = generator(generator_input, coarse)
-            loss, components = mlp_baseline_loss(pred, y, mask, config.get("mlp_loss"))
+            loss, components = mlp_baseline_loss(pred, y, mask, loss_config(config))
             if train:
                 assert optimizer is not None
                 optimizer.zero_grad(set_to_none=True)
@@ -172,7 +185,7 @@ def main() -> None:
     train_loader = make_loader(config, "train", True)
     val_loader = make_loader(config, "val", False)
     mlp = load_frozen_mlp(config, device)
-    generator = ContextWindGenerator(**_generator_kwargs(config)).to(device)
+    generator = build_generator(config, device)
     optimizer = torch.optim.AdamW(
         generator.parameters(),
         lr=float(config["train"]["lr_g"]),

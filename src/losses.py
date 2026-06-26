@@ -52,6 +52,26 @@ def masked_height_gradient_l1(pred: torch.Tensor, target: torch.Tensor, mask: to
     return masked_l1(grad_pred, grad_target, grad_mask)
 
 
+def masked_vertical_shear_l1(
+    pred: torch.Tensor,
+    target: torch.Tensor,
+    mask: torch.Tensor,
+    heights: list[float] | tuple[float, ...] | torch.Tensor,
+) -> torch.Tensor:
+    if pred.shape[-2] < 2:
+        return pred.new_tensor(0.0)
+    height_values = torch.as_tensor(heights, dtype=pred.dtype, device=pred.device).view(-1)
+    if height_values.numel() != pred.shape[-2]:
+        raise ValueError(f"Expected {pred.shape[-2]} shear heights, got {height_values.numel()}.")
+    dz = (height_values[1:] - height_values[:-1]).view(1, 1, -1, 1)
+    if torch.any(torch.abs(dz) < 1e-6):
+        raise ValueError("Vertical shear heights must be strictly separated.")
+    shear_pred = (pred[:, :, 1:, :] - pred[:, :, :-1, :]) / dz
+    shear_target = (target[:, :, 1:, :] - target[:, :, :-1, :]) / dz
+    shear_mask = mask[:, :, 1:, :] & mask[:, :, :-1, :]
+    return masked_l1(shear_pred, shear_target, shear_mask)
+
+
 def hourly_consistency_loss(
     pred: torch.Tensor,
     x_hourly_y_space: torch.Tensor,
@@ -140,12 +160,17 @@ def mlp_baseline_loss(
 
     fluct = masked_fluctuation_l1(pred, target, mask)
     tgrad = masked_time_gradient_l1(pred, target, mask)
+    shear_heights = weights.get("shear_heights")
+    shear = pred.new_tensor(0.0)
+    if shear_heights is not None:
+        shear = masked_vertical_shear_l1(pred, target, mask, shear_heights)
     total = (
         float(weights.get("lambda_l1", 1.0)) * l1
         + float(weights.get("lambda_fluct", 0.5)) * fluct
         + float(weights.get("lambda_tgrad", 0.2)) * tgrad
+        + float(weights.get("lambda_shear", 0.0)) * shear
     )
-    return total, {"l1": l1, "fluct": fluct, "tgrad": tgrad}
+    return total, {"l1": l1, "fluct": fluct, "tgrad": tgrad, "shear": shear}
 
 
 def discriminator_loss(real_logits: torch.Tensor, fake_logits: torch.Tensor) -> torch.Tensor:

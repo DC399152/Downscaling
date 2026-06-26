@@ -58,6 +58,15 @@ def build_model(config: dict, device: torch.device) -> torch.nn.Module:
     return MLPBaseline(**mlp_cfg).to(device)
 
 
+def loss_config(config: dict) -> dict | None:
+    cfg = config.get("mlp_loss")
+    if cfg is None:
+        return None
+    cfg = dict(cfg)
+    cfg.setdefault("shear_heights", config["data"]["selected_heights"])
+    return cfg
+
+
 def run_epoch(
     model: torch.nn.Module,
     loader: DataLoader,
@@ -147,8 +156,8 @@ def main() -> None:
     ckpt_dir = Path(config["paths"]["checkpoint_dir"])
 
     for epoch in range(1, epochs + 1):
-        train_metrics = run_epoch(model, train_loader, optimizer, device, True, config.get("mlp_loss"))
-        val_metrics = run_epoch(model, val_loader, None, device, False, config.get("mlp_loss"))
+        train_metrics = run_epoch(model, train_loader, optimizer, device, True, loss_config(config))
+        val_metrics = run_epoch(model, val_loader, None, device, False, loss_config(config))
         history["train"].append(train_metrics)
         history["val"].append(val_metrics)
         latest = {

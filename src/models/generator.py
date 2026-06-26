@@ -4,7 +4,7 @@ import torch
 from torch import nn
 import torch.nn.functional as F
 
-from .blocks import ResBlock2D
+from .blocks import ResBlock2D, make_norm
 
 
 class ContextWindGenerator(nn.Module):
@@ -118,3 +118,149 @@ class ContextWindGenerator(nn.Module):
         residual = self.head(self.decoder(up))
         y_pred = baseline + residual
         return y_pred, residual
+
+
+class TemporalConvBlock(nn.Module):
+    def __init__(
+        self,
+        channels: int,
+        norm_type: str = "batch",
+        kernel_size: int = 5,
+        dilation: int = 1,
+    ) -> None:
+        super().__init__()
+        if kernel_size % 2 == 0:
+            raise ValueError("TemporalConvBlock kernel_size must be odd.")
+        padding = (0, (kernel_size // 2) * dilation)
+        self.conv1 = nn.Conv2d(
+            channels,
+            channels,
+            kernel_size=(1, kernel_size),
+            padding=padding,
+            dilation=(1, dilation),
+        )
+        self.norm1 = make_norm(channels, norm_type)
+        self.conv2 = nn.Conv2d(
+            channels,
+            channels,
+            kernel_size=(1, kernel_size),
+            padding=padding,
+            dilation=(1, dilation),
+        )
+        self.norm2 = make_norm(channels, norm_type)
+        self.relu = nn.ReLU(inplace=True)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        out = self.relu(self.norm1(self.conv1(x)))
+        out = self.norm2(self.conv2(out))
+        return self.relu(out + x)
+
+
+class TemporalResidualUNetBackbone(nn.Module):
+    def __init__(
+        self,
+        in_channels: int = 4,
+        base_channels: int = 64,
+        target_steps: int = 6,
+        norm_type: str = "batch",
+    ) -> None:
+        super().__init__()
+        self.target_steps = int(target_steps)
+        self.stem = nn.Sequential(
+            nn.Conv2d(in_channels, base_channels, kernel_size=3, padding=1),
+            nn.ReLU(inplace=True),
+        )
+        self.encoder0 = nn.Sequential(
+            ResBlock2D(base_channels, base_channels, norm_type),
+            ResBlock2D(base_channels, base_channels, norm_type),
+        )
+        self.down_time = nn.Sequential(
+            nn.Conv2d(base_channels, base_channels * 2, kernel_size=3, stride=(1, 2), padding=1),
+            nn.ReLU(inplace=True),
+        )
+        self.encoder1 = nn.Sequential(
+            ResBlock2D(base_channels * 2, base_channels * 2, norm_type),
+            ResBlock2D(base_channels * 2, base_channels * 2, norm_type),
+        )
+        self.bottleneck = nn.Sequential(
+            TemporalConvBlock(base_channels * 2, norm_type=norm_type, dilation=1),
+            TemporalConvBlock(base_channels * 2, norm_type=norm_type, dilation=2),
+        )
+        self.up_project = nn.Sequential(
+            nn.Conv2d(base_channels * 2, base_channels, kernel_size=3, padding=1),
+            nn.ReLU(inplace=True),
+        )
+        self.decoder = nn.Sequential(
+            ResBlock2D(base_channels * 2, base_channels, norm_type),
+            ResBlock2D(base_channels, base_channels, norm_type),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        features = self.stem(x)
+        skip0 = self.encoder0(features)
+        encoded = self.down_time(skip0)
+        encoded = self.encoder1(encoded)
+        encoded = self.bottleneck(encoded)
+        up = F.interpolate(
+            encoded,
+            size=(x.shape[-2], self.target_steps),
+            mode="bilinear",
+            align_corners=False,
+        )
+        up = self.up_project(up)
+        if skip0.shape[-2:] != up.shape[-2:]:
+            skip0 = F.interpolate(skip0, size=up.shape[-2:], mode="bilinear", align_corners=False)
+        return self.decoder(torch.cat([up, skip0], dim=1))
+
+
+class TemporalResidualUNetGenerator(nn.Module):
+    def __init__(
+        self,
+        in_channels: int = 4,
+        out_channels: int = 2,
+        base_channels: int = 64,
+        context_hours: int = 6,
+        target_steps: int = 6,
+        norm_type: str = "batch",
+        context_alignment: str = "causal_last",
+        use_learnable_pos_encoding: bool = False,
+        height_count: int = 6,
+        use_x_time_pos: bool | None = None,
+        use_y_time_pos: bool | None = None,
+        use_height_pos: bool | None = None,
+    ) -> None:
+        super().__init__()
+        self.context_hours = int(context_hours)
+        self.target_steps = int(target_steps)
+        self.height_count = int(height_count)
+        self.context_alignment = context_alignment
+        self.use_learnable_pos_encoding = bool(use_learnable_pos_encoding)
+        self.use_x_time_pos = bool(use_x_time_pos) if use_x_time_pos is not None else False
+        self.use_y_time_pos = bool(use_y_time_pos) if use_y_time_pos is not None else False
+        self.use_height_pos = bool(use_height_pos) if use_height_pos is not None else False
+
+        self.backbone = TemporalResidualUNetBackbone(
+            in_channels=in_channels,
+            base_channels=base_channels,
+            target_steps=target_steps,
+            norm_type=norm_type,
+        )
+        self.residual_head = nn.Sequential(
+            ResBlock2D(base_channels + out_channels, base_channels, norm_type),
+            ResBlock2D(base_channels, base_channels, norm_type),
+            nn.Conv2d(base_channels, out_channels, kernel_size=3, padding=1),
+        )
+
+    def forward(self, x: torch.Tensor, baseline: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        decoded_feature = self.backbone(x)
+        if decoded_feature.shape[-2:] != baseline.shape[-2:]:
+            decoded_feature = F.interpolate(
+                decoded_feature,
+                size=baseline.shape[-2:],
+                mode="bilinear",
+                align_corners=False,
+            )
+        residual_input = torch.cat([decoded_feature, baseline], dim=1)
+        residual = self.residual_head(residual_input)
+        pred = baseline + residual
+        return pred, residual

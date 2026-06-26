@@ -73,6 +73,7 @@ mlp_loss:
   lambda_l1: 1.0
   lambda_fluct: 0.5
   lambda_tgrad: 0.2
+  lambda_shear: 0.05
 
 loss:
   lambda_l1: 1.0
