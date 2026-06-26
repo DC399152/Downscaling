@@ -35,7 +35,6 @@ def plot_sample_comparison(
     truth: np.ndarray,
     pred: np.ndarray,
     repeat: np.ndarray,
-    linear: np.ndarray,
     output_dir: str | Path,
     prefix: str = "sample",
 ) -> None:
@@ -66,7 +65,6 @@ def plot_sample_comparison(
     ax.plot(truth[0, h_idx], label="real U")
     ax.plot(pred[0, h_idx], label="pred U")
     ax.plot(repeat[0, h_idx], label="repeat U", linestyle="--")
-    ax.plot(linear[0, h_idx], label="linear U", linestyle=":")
     ax.set_xlabel("target step")
     ax.set_ylabel("wind component")
     ax.legend(ncol=2)
@@ -87,11 +85,10 @@ def plot_sample_comparison(
     fig.savefig(output_dir / f"{prefix}_vertical_profile.png", dpi=160)
     plt.close(fig)
 
-    fig, axes = plt.subplots(1, 4, figsize=(12, 3.2))
+    fig, axes = plt.subplots(1, 3, figsize=(9, 3.2))
     _heatmap(axes[0], repeat[0], "repeat U")
-    _heatmap(axes[1], linear[0], "linear U")
-    _heatmap(axes[2], pred[0], "prediction U")
-    _heatmap(axes[3], truth[0], "real U")
+    _heatmap(axes[1], pred[0], "prediction U")
+    _heatmap(axes[2], truth[0], "real U")
     fig.tight_layout()
     fig.savefig(output_dir / f"{prefix}_baseline_prediction_real.png", dpi=160)
     plt.close(fig)

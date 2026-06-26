@@ -30,7 +30,7 @@ from src.visualize import plot_sample_comparison  # noqa: E402
 
 def _mlp_kwargs(config: dict) -> dict:
     mlp_cfg = dict(config["mlp_baseline"])
-    for key in ("lr", "epochs", "patience", "checkpoint", "freeze"):
+    for key in ("model_type", "lr", "epochs", "patience", "checkpoint", "freeze"):
         mlp_cfg.pop(key, None)
     return mlp_cfg
 
@@ -109,7 +109,7 @@ def main() -> None:
     generator = load_generator(args.checkpoint, config, device)
 
     all_y, all_mask, all_repeat_ref = [], [], []
-    preds = {"repeat_baseline": [], "linear_baseline": [], "mlp_baseline": [], "mlp_residual_generator": []}
+    preds = {"repeat_baseline": [], "mlp_baseline": [], "mlp_residual_generator": []}
     first_plot = None
     with torch.no_grad():
         for batch in loader:
@@ -122,7 +122,6 @@ def main() -> None:
 
             y_den = denormalize_y(y, stats, config["normalization"]["norm_method"]).cpu()
             repeat_den = denormalize_y(batch["baseline_repeat"].to(device), stats, config["normalization"]["norm_method"]).cpu()
-            linear_den = denormalize_y(batch["baseline_linear"].to(device), stats, config["normalization"]["norm_method"]).cpu()
             coarse_den = denormalize_y(coarse, stats, config["normalization"]["norm_method"]).cpu()
             pred_den = denormalize_y(pred, stats, config["normalization"]["norm_method"]).cpu()
             mask_cpu = mask.cpu()
@@ -130,11 +129,10 @@ def main() -> None:
             all_mask.append(mask_cpu)
             all_repeat_ref.append(repeat_den)
             preds["repeat_baseline"].append(repeat_den)
-            preds["linear_baseline"].append(linear_den)
             preds["mlp_baseline"].append(coarse_den)
             preds["mlp_residual_generator"].append(pred_den)
             if first_plot is None and y_den.shape[0] > 0:
-                first_plot = (y_den[0], pred_den[0], repeat_den[0], linear_den[0])
+                first_plot = (y_den[0], pred_den[0], repeat_den[0])
 
     target = torch.cat(all_y, dim=0)
     mask = torch.cat(all_mask, dim=0)
@@ -173,8 +171,8 @@ def main() -> None:
     print(results)
 
     if first_plot is not None:
-        truth, pred, repeat, linear = [x.numpy() for x in first_plot]
-        plot_sample_comparison(truth, pred, repeat, linear, config["paths"]["figure_dir"], prefix=args.split)
+        truth, pred, repeat = [x.numpy() for x in first_plot]
+        plot_sample_comparison(truth, pred, repeat, config["paths"]["figure_dir"], prefix=args.split)
 
 
 if __name__ == "__main__":

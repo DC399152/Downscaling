@@ -11,13 +11,7 @@ sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 from src.dataset import WindContextDataset  # noqa: E402
 from src.metrics import compute_metrics, denormalize_y  # noqa: E402
-from src.models import (  # noqa: E402
-    ERA5FusionMLPBaseline,
-    HeightAttentionMLPBaseline,
-    HeightConvMLPBaseline,
-    MLPBaseline,
-    TimeEmbeddingMLPBaseline,
-)
+from src.models import MLPBaseline  # noqa: E402
 from src.utils import (  # noqa: E402
     configure_dataset_paths,
     configure_run_paths,
@@ -39,17 +33,9 @@ def build_model(config: dict, device: torch.device) -> torch.nn.Module:
     model_type = mlp_cfg.pop("model_type", "plain")
     for key in ("lr", "epochs", "patience"):
         mlp_cfg.pop(key, None)
-    if model_type == "plain":
-        return MLPBaseline(**mlp_cfg).to(device)
-    if model_type == "height_attention":
-        return HeightAttentionMLPBaseline(**mlp_cfg).to(device)
-    if model_type == "height_conv":
-        return HeightConvMLPBaseline(**mlp_cfg).to(device)
-    if model_type == "time_embedding":
-        return TimeEmbeddingMLPBaseline(**mlp_cfg).to(device)
-    if model_type == "era5_fusion":
-        return ERA5FusionMLPBaseline(**mlp_cfg).to(device)
-    raise ValueError(f"Unsupported mlp_baseline.model_type: {model_type}")
+    if model_type != "plain":
+        raise ValueError(f"Only mlp_baseline.model_type='plain' is supported in the mainline. Got: {model_type}")
+    return MLPBaseline(**mlp_cfg).to(device)
 
 
 def load_mlp(checkpoint_path: str, config: dict, device: torch.device) -> torch.nn.Module:
@@ -89,37 +75,31 @@ def main() -> None:
         config["normalization"]["norm_method"],
         config["data"]["missing_value"],
         bool(config.get("dataset", {}).get("use_mask_channels", True)),
-        bool(config.get("auxiliary", {}).get("use_era5", False)),
     )
     loader = DataLoader(dataset, batch_size=int(config["train"]["batch_size"]), shuffle=False, num_workers=0)
     model = load_mlp(args.checkpoint, config, device)
 
     all_y, all_mask, all_repeat_ref = [], [], []
-    preds = {"repeat_baseline": [], "linear_baseline": [], "mlp_baseline": []}
+    preds = {"repeat_baseline": [], "mlp_baseline": []}
     first_plot = None
     with torch.no_grad():
         for batch in loader:
             x = batch["x"].to(device)
             y = batch["y"].to(device)
             mask = batch["mask"].to(device)
-            era5 = batch.get("era5")
-            if era5 is not None:
-                era5 = era5.to(device)
-            pred = model(x, era5) if era5 is not None else model(x)
+            pred = model(x)
 
             y_den = denormalize_y(y, stats, config["normalization"]["norm_method"]).cpu()
             repeat_den = denormalize_y(batch["baseline_repeat"].to(device), stats, config["normalization"]["norm_method"]).cpu()
-            linear_den = denormalize_y(batch["baseline_linear"].to(device), stats, config["normalization"]["norm_method"]).cpu()
             pred_den = denormalize_y(pred, stats, config["normalization"]["norm_method"]).cpu()
             mask_cpu = mask.cpu()
             all_y.append(y_den)
             all_mask.append(mask_cpu)
             all_repeat_ref.append(repeat_den)
             preds["repeat_baseline"].append(repeat_den)
-            preds["linear_baseline"].append(linear_den)
             preds["mlp_baseline"].append(pred_den)
             if first_plot is None and y_den.shape[0] > 0:
-                first_plot = (y_den[0], pred_den[0], repeat_den[0], linear_den[0])
+                first_plot = (y_den[0], pred_den[0], repeat_den[0])
 
     target = torch.cat(all_y, dim=0)
     mask = torch.cat(all_mask, dim=0)
@@ -157,8 +137,8 @@ def main() -> None:
     print(results)
 
     if first_plot is not None:
-        truth, pred, repeat, linear = [x.numpy() for x in first_plot]
-        plot_sample_comparison(truth, pred, repeat, linear, config["paths"]["figure_dir"], prefix=args.split)
+        truth, pred, repeat = [x.numpy() for x in first_plot]
+        plot_sample_comparison(truth, pred, repeat, config["paths"]["figure_dir"], prefix=args.split)
 
 
 if __name__ == "__main__":

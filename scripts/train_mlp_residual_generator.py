@@ -11,7 +11,7 @@ from tqdm import tqdm
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 from src.dataset import WindContextDataset  # noqa: E402
-from src.losses import masked_l1  # noqa: E402
+from src.losses import mlp_baseline_loss  # noqa: E402
 from src.models import ContextWindGenerator, MLPBaseline  # noqa: E402
 from src.utils import (  # noqa: E402
     configure_dataset_paths,
@@ -51,7 +51,7 @@ def make_loader(config: dict, split: str, shuffle: bool) -> DataLoader:
 
 def _mlp_kwargs(config: dict) -> dict:
     mlp_cfg = dict(config["mlp_baseline"])
-    for key in ("lr", "epochs", "patience", "checkpoint", "freeze"):
+    for key in ("model_type", "lr", "epochs", "patience", "checkpoint", "freeze"):
         mlp_cfg.pop(key, None)
     return mlp_cfg
 
@@ -100,7 +100,7 @@ def run_epoch(
 ) -> dict[str, float]:
     mlp.eval()
     generator.train(train)
-    totals = {"loss": 0.0, "l1": 0.0, "residual_abs": 0.0}
+    totals: dict[str, float] = {"residual_abs": 0.0}
     n = 0
     for batch in tqdm(loader, leave=False):
         x = batch["x"].to(device)
@@ -111,15 +111,16 @@ def run_epoch(
         with torch.set_grad_enabled(train):
             generator_input = make_generator_input(x, coarse, config)
             pred, residual = generator(generator_input, coarse)
-            loss = masked_l1(pred, y, mask)
+            loss, components = mlp_baseline_loss(pred, y, mask, config.get("mlp_loss"))
             if train:
                 assert optimizer is not None
                 optimizer.zero_grad(set_to_none=True)
                 loss.backward()
                 optimizer.step()
         bs = x.shape[0]
-        totals["loss"] += float(loss.detach()) * bs
-        totals["l1"] += float(loss.detach()) * bs
+        totals["loss"] = totals.get("loss", 0.0) + float(loss.detach()) * bs
+        for key, value in components.items():
+            totals[key] = totals.get(key, 0.0) + float(value.detach()) * bs
         totals["residual_abs"] += float(residual.detach().abs().mean()) * bs
         n += bs
     return {key: value / max(n, 1) for key, value in totals.items()}
@@ -159,7 +160,7 @@ def main() -> None:
         "model": config["model"],
         "refiner": config.get("refiner", {"input_mode": "x_only"}),
         "dataset": config.get("dataset", {}),
-        "loss": {"type": "masked_l1_on_final_prediction"},
+        "loss": config.get("mlp_loss", {"type": "masked_l1"}),
         "train": config["train"],
     }
     snapshot_config(config, run_dir)

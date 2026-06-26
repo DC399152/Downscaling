@@ -20,14 +20,14 @@ data:
   missing_value: -999.0
   context_hours: 6
   context_alignment: "causal_last"
-  target_steps: 60
-  target_resolution_minutes: 1
+  target_steps: 6
+  target_resolution_minutes: 10
   min_valid_ratio_x: 1.0
   min_valid_ratio_y: 1.0
   station_id: "H224BDC2550147"
 
 dataset:
-  use_mask_channels: false
+  use_mask_channels: true
 
 split:
   train_ratio: 0.8
@@ -43,29 +43,34 @@ baseline:
   mode: "repeat"
 
 model:
-  in_channels: 2
-  out_channels: 2
-  base_channels: 64
-  context_hours: 6
-  target_steps: 60
-  norm_type: "instance"
-  context_alignment: "causal_last"
+  generator_type: "mlp_baseline"
 
-discriminator:
+mlp_baseline:
+  model_type: "plain"
   in_channels: 4
-  base_channels: 64
-  patch_gan: true
-  noise_std: 0.01
+  out_channels: 2
+  height_count: 6
+  context_hours: 6
+  target_steps: 6
+  hidden_dims: [128, 128]
+  dropout: 0.0
+  lr: 0.0001
+  epochs: 80
+  patience: 10
+
+mlp_loss:
+  type: "shape_aware"
+  lambda_l1: 1.0
+  lambda_fluct: 0.5
+  lambda_tgrad: 0.2
 
 loss:
-  lambda_l1: 10.0
-  lambda_mse: 1.0
-  lambda_cons: 1.0
-  lambda_tgrad: 1.0
-  lambda_hgrad: 1.0
-  lambda_res: 2.0
-  lambda_res_z: 0.0
-  lambda_adv: 0.05
+  lambda_l1: 1.0
+  lambda_mse: 0.0
+  lambda_cons: 0.0
+  lambda_tgrad: 0.0
+  lambda_hgrad: 0.0
+  lambda_adv: 0.0
   hourly_consistency_mode: "mean"
   context_alignment: "causal_last"
 

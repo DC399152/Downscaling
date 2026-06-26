@@ -39,13 +39,6 @@ data:
 dataset:
   use_mask_channels: true
 
-auxiliary:
-  use_era5: true
-  era5_dir: "C:/Users/DC/Desktop/ERA5_paris_humidity_tem/ERA5/ERA5_pressure"
-  era5_variables: ["t", "r"]
-  era5_pressure_levels: [1000, 975, 950, 925, 900]
-  era5_spatial_method: "nearest"
-
 split:
   train_ratio: 0.8
   val_ratio: 0.1
@@ -59,27 +52,38 @@ normalization:
 baseline:
   mode: "repeat"
 
-model:
-  generator_type: "mlp_baseline"
-
 mlp_baseline:
-  model_type: "era5_fusion"
+  model_type: "plain"
   in_channels: 4
   out_channels: 2
   height_count: 6
   context_hours: 6
   target_steps: 6
-  d_model: 128
-  era5_channels: 2
-  era5_pressure_count: 5
-  wind_hidden_dims: [128]
-  era5_hidden_dims: [128]
-  fusion_hidden_dims: [128]
-  output_hidden_dims: [128]
+  hidden_dims: [128, 128]
   dropout: 0.0
-  lr: 0.0001
-  epochs: 80
-  patience: 10
+  checkpoint: "./outputs/runs/paris_mlp/checkpoints/best_mlp_baseline.pt"
+  freeze: true
+
+model:
+  generator_type: "mlp_residual"
+  in_channels: 4
+  out_channels: 2
+  base_channels: 64
+  context_hours: 6
+  target_steps: 6
+  norm_type: "instance"
+  context_alignment: "causal_last"
+  use_learnable_pos_encoding: false
+  height_count: 6
+  use_x_time_pos: false
+  use_y_time_pos: false
+  use_height_pos: false
+
+mlp_loss:
+  type: "shape_aware"
+  lambda_l1: 1.0
+  lambda_fluct: 0.5
+  lambda_tgrad: 0.2
 
 loss:
   lambda_l1: 1.0

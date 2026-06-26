@@ -12,13 +12,7 @@ sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 from src.dataset import WindContextDataset  # noqa: E402
 from src.losses import mlp_baseline_loss  # noqa: E402
-from src.models import (  # noqa: E402
-    ERA5FusionMLPBaseline,
-    HeightAttentionMLPBaseline,
-    HeightConvMLPBaseline,
-    MLPBaseline,
-    TimeEmbeddingMLPBaseline,
-)
+from src.models import MLPBaseline  # noqa: E402
 from src.utils import (  # noqa: E402
     configure_dataset_paths,
     configure_run_paths,
@@ -44,7 +38,6 @@ def make_loader(config: dict, split: str, shuffle: bool) -> DataLoader:
         config["normalization"]["norm_method"],
         config["data"]["missing_value"],
         bool(config.get("dataset", {}).get("use_mask_channels", True)),
-        bool(config.get("auxiliary", {}).get("use_era5", False)),
     )
     return DataLoader(
         ds,
@@ -60,17 +53,9 @@ def build_model(config: dict, device: torch.device) -> torch.nn.Module:
     model_type = mlp_cfg.pop("model_type", "plain")
     for key in ("lr", "epochs", "patience"):
         mlp_cfg.pop(key, None)
-    if model_type == "plain":
-        return MLPBaseline(**mlp_cfg).to(device)
-    if model_type == "height_attention":
-        return HeightAttentionMLPBaseline(**mlp_cfg).to(device)
-    if model_type == "height_conv":
-        return HeightConvMLPBaseline(**mlp_cfg).to(device)
-    if model_type == "time_embedding":
-        return TimeEmbeddingMLPBaseline(**mlp_cfg).to(device)
-    if model_type == "era5_fusion":
-        return ERA5FusionMLPBaseline(**mlp_cfg).to(device)
-    raise ValueError(f"Unsupported mlp_baseline.model_type: {model_type}")
+    if model_type != "plain":
+        raise ValueError(f"Only mlp_baseline.model_type='plain' is supported in the mainline. Got: {model_type}")
+    return MLPBaseline(**mlp_cfg).to(device)
 
 
 def run_epoch(
@@ -88,11 +73,8 @@ def run_epoch(
         x = batch["x"].to(device)
         y = batch["y"].to(device)
         mask = batch["mask"].to(device)
-        era5 = batch.get("era5")
-        if era5 is not None:
-            era5 = era5.to(device)
         with torch.set_grad_enabled(train):
-            pred = model(x, era5) if era5 is not None else model(x)
+            pred = model(x)
             loss, components = mlp_baseline_loss(pred, y, mask, loss_cfg)
             if train:
                 assert optimizer is not None

@@ -2,9 +2,7 @@ project_name: "ContextWindGAN"
 seed: 42
 
 paths:
-  raw_dir: "./data/raw"
-  raw_600s_dir: "./data/raw/600s"
-  raw_3600s_dir: "./data/raw/3600s"
+  raw_dir: "C:/Users/DC/Desktop/dufeng"
   processed_dir: "./data/processed"
   samples_dir: "./data/processed/samples"
   split_dir: "./data/splits"
@@ -16,25 +14,17 @@ paths:
 data:
   input_variables: ["u", "v"]
   target_variables: ["u", "v"]
-  height_reference: "agl_rounded_station_altitude"
-  selected_heights: [250, 275, 300, 325, 350, 375]
-  station_altitude_ref:
-    PAARBO: 100
-    PACHEM: 100
-    PAJUSS: 125
-    PALUPD: 75
-    PAROIS: 100
-    PASIRT: 150
-  max_height_diff: 0.1
+  selected_heights: [10, 70, 90, 150, 210, 290]
+  source_column_heights: [10, 70, 90, 150, 210, 290]
+  height_reference: "dufeng_excel_columns"
   missing_value: -999.0
   context_hours: 6
   context_alignment: "causal_last"
   target_steps: 6
-  min_valid_ratio_x: 0.8
-  min_valid_ratio_x_per_hour: 0.8
-  min_valid_ratio_x_center: 1.0
-  min_valid_ratio_y: 0.8
-  pair_by_prefix: true
+  target_resolution_minutes: 10
+  min_valid_ratio_x: 1.0
+  min_valid_ratio_y: 1.0
+  station_id: "H224BDC2550147"
 
 dataset:
   use_mask_channels: true
@@ -52,10 +42,8 @@ normalization:
 baseline:
   mode: "repeat"
 
-model:
-  generator_type: "mlp_baseline"
-
 mlp_baseline:
+  model_type: "plain"
   in_channels: 4
   out_channels: 2
   height_count: 6
@@ -63,9 +51,29 @@ mlp_baseline:
   target_steps: 6
   hidden_dims: [128, 128]
   dropout: 0.0
-  lr: 0.0001
-  epochs: 80
-  patience: 10
+  checkpoint: "./outputs/runs/dufeng_mlp/checkpoints/best_mlp_baseline.pt"
+  freeze: true
+
+model:
+  generator_type: "mlp_residual"
+  in_channels: 4
+  out_channels: 2
+  base_channels: 64
+  context_hours: 6
+  target_steps: 6
+  norm_type: "instance"
+  context_alignment: "causal_last"
+  use_learnable_pos_encoding: false
+  height_count: 6
+  use_x_time_pos: false
+  use_y_time_pos: false
+  use_height_pos: false
+
+mlp_loss:
+  type: "shape_aware"
+  lambda_l1: 1.0
+  lambda_fluct: 0.5
+  lambda_tgrad: 0.2
 
 loss:
   lambda_l1: 1.0

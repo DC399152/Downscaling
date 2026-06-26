@@ -57,6 +57,17 @@ def compute_residual_metrics(
     }
 
 
+def compute_anomaly_correlation(pred: torch.Tensor, target: torch.Tensor, mask: torch.Tensor) -> float:
+    mask_f = mask.to(pred.dtype)
+    count = mask_f.sum(dim=-1, keepdim=True).clamp_min(1.0)
+    pred_mean = (pred * mask_f).sum(dim=-1, keepdim=True) / count
+    target_mean = (target * mask_f).sum(dim=-1, keepdim=True) / count
+    pred_anomaly = pred - pred_mean
+    target_anomaly = target - target_mean
+    pred_v, target_v = _flatten_valid(pred_anomaly, target_anomaly, mask)
+    return _safe_corr(pred_v, target_v).item()
+
+
 def compute_metrics(
     pred: torch.Tensor,
     target: torch.Tensor,
@@ -96,6 +107,7 @@ def compute_metrics(
         "P90_speed_error": float(quantiles[0]),
         "P95_speed_error": float(quantiles[1]),
         "P99_speed_error": float(quantiles[2]),
+        "Anomaly_Correlation": compute_anomaly_correlation(pred, target, mask),
     }
     if baseline is not None:
         results.update(compute_residual_metrics(pred, target, baseline, mask))
