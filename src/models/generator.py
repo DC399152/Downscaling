@@ -264,3 +264,53 @@ class TemporalResidualUNetGenerator(nn.Module):
         residual = self.residual_head(residual_input)
         pred = baseline + residual
         return pred, residual
+
+
+class TemporalUNetDirectGenerator(nn.Module):
+    def __init__(
+        self,
+        in_channels: int = 4,
+        out_channels: int = 2,
+        base_channels: int = 64,
+        context_hours: int = 6,
+        target_steps: int = 6,
+        norm_type: str = "batch",
+        context_alignment: str = "causal_last",
+        use_learnable_pos_encoding: bool = False,
+        height_count: int = 6,
+        use_x_time_pos: bool | None = None,
+        use_y_time_pos: bool | None = None,
+        use_height_pos: bool | None = None,
+    ) -> None:
+        super().__init__()
+        self.context_hours = int(context_hours)
+        self.target_steps = int(target_steps)
+        self.height_count = int(height_count)
+        self.context_alignment = context_alignment
+        self.use_learnable_pos_encoding = bool(use_learnable_pos_encoding)
+        self.use_x_time_pos = bool(use_x_time_pos) if use_x_time_pos is not None else False
+        self.use_y_time_pos = bool(use_y_time_pos) if use_y_time_pos is not None else False
+        self.use_height_pos = bool(use_height_pos) if use_height_pos is not None else False
+
+        self.backbone = TemporalResidualUNetBackbone(
+            in_channels=in_channels,
+            base_channels=base_channels,
+            target_steps=target_steps,
+            norm_type=norm_type,
+        )
+        self.prediction_head = nn.Sequential(
+            ResBlock2D(base_channels, base_channels, norm_type),
+            ResBlock2D(base_channels, base_channels, norm_type),
+            nn.Conv2d(base_channels, out_channels, kernel_size=3, padding=1),
+        )
+
+    def forward(self, x: torch.Tensor, baseline: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+        decoded_feature = self.backbone(x)
+        pred = self.prediction_head(decoded_feature)
+        if baseline is None:
+            residual = pred
+        else:
+            if pred.shape[-2:] != baseline.shape[-2:]:
+                pred = F.interpolate(pred, size=baseline.shape[-2:], mode="bilinear", align_corners=False)
+            residual = pred - baseline
+        return pred, residual

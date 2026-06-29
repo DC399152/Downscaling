@@ -11,8 +11,8 @@ from tqdm import tqdm
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 from src.dataset import WindContextDataset  # noqa: E402
-from src.losses import generator_pretrain_loss  # noqa: E402
-from src.models import ContextWindGenerator  # noqa: E402
+from src.losses import generator_pretrain_loss, mlp_baseline_loss  # noqa: E402
+from src.models import ContextWindGenerator, TemporalUNetDirectGenerator  # noqa: E402
 from src.utils import (  # noqa: E402
     configure_dataset_paths,
     configure_run_paths,
@@ -73,10 +73,38 @@ def compute_train_residual_stats(loader: DataLoader) -> tuple[torch.Tensor, torc
     return mean, std
 
 
+def build_generator(config: dict, device: torch.device) -> torch.nn.Module:
+    model_cfg = dict(config["model"])
+    generator_type = model_cfg.pop("generator_type", "context")
+    if generator_type in ("context", "context_wind_generator", "mlp_residual"):
+        return ContextWindGenerator(**model_cfg).to(device)
+    if generator_type in ("temporal_unet_direct", "temporal_direct_unet", "direct_temporal_unet"):
+        return TemporalUNetDirectGenerator(**model_cfg).to(device)
+    raise ValueError(f"Unsupported model.generator_type: {generator_type}")
+
+
+def uses_direct_shape_loss(config: dict) -> bool:
+    return config["model"].get("generator_type") in (
+        "temporal_unet_direct",
+        "temporal_direct_unet",
+        "direct_temporal_unet",
+    )
+
+
+def direct_loss_config(config: dict) -> dict | None:
+    cfg = config.get("mlp_loss")
+    if cfg is None:
+        return None
+    cfg = dict(cfg)
+    cfg.setdefault("shear_heights", config["data"]["selected_heights"])
+    return cfg
+
+
 def run_epoch(model, loader, optimizer, device, config, train: bool) -> dict[str, float]:
     model.train(train)
-    totals = {"loss": 0.0, "l1": 0.0, "mse": 0.0, "cons": 0.0, "tgrad": 0.0, "hgrad": 0.0, "res": 0.0, "res_z": 0.0}
+    totals = {"loss": 0.0}
     n = 0
+    use_direct_loss = uses_direct_shape_loss(config)
     for batch in tqdm(loader, leave=False):
         x = batch["x"].to(device)
         y = batch["y"].to(device)
@@ -86,19 +114,22 @@ def run_epoch(model, loader, optimizer, device, config, train: bool) -> dict[str
         baseline = batch["baseline"].to(device)
         with torch.set_grad_enabled(train):
             pred, residual = model(x, baseline)
-            loss, parts = generator_pretrain_loss(
-                pred,
-                y,
-                x_y_space,
-                mask,
-                config["loss"],
-                x_valid_mask,
-                residual,
-                baseline,
-                getattr(model, "residual_mean", None),
-                getattr(model, "residual_std", None),
-                getattr(model, "residual_mode", "direct"),
-            )
+            if use_direct_loss:
+                loss, parts = mlp_baseline_loss(pred, y, mask, direct_loss_config(config))
+            else:
+                loss, parts = generator_pretrain_loss(
+                    pred,
+                    y,
+                    x_y_space,
+                    mask,
+                    config["loss"],
+                    x_valid_mask,
+                    residual,
+                    baseline,
+                    getattr(model, "residual_mean", None),
+                    getattr(model, "residual_std", None),
+                    getattr(model, "residual_mode", "direct"),
+                )
             if train:
                 optimizer.zero_grad(set_to_none=True)
                 loss.backward()
@@ -107,7 +138,7 @@ def run_epoch(model, loader, optimizer, device, config, train: bool) -> dict[str
         bs = x.shape[0]
         totals["loss"] += float(loss.detach()) * bs
         for key, value in parts.items():
-            totals[key] += float(value.detach()) * bs
+            totals[key] = totals.get(key, 0.0) + float(value.detach()) * bs
         n += bs
     return {key: value / max(n, 1) for key, value in totals.items()}
 
@@ -154,7 +185,7 @@ def main() -> None:
 
     train_loader = make_loader(config, "train", True)
     val_loader = make_loader(config, "val", False)
-    model = ContextWindGenerator(**config["model"]).to(device)
+    model = build_generator(config, device)
     if config["model"].get("residual_mode", "direct") == "z_score":
         residual_mean, residual_std = compute_train_residual_stats(make_loader(config, "train", False))
         model.set_residual_stats(residual_mean.to(device), residual_std.to(device))

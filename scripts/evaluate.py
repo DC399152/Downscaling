@@ -11,7 +11,7 @@ sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 from src.dataset import WindContextDataset  # noqa: E402
 from src.metrics import compute_metrics, denormalize_y  # noqa: E402
-from src.models import ContextWindGenerator  # noqa: E402
+from src.models import ContextWindGenerator, TemporalUNetDirectGenerator  # noqa: E402
 from src.utils import (  # noqa: E402
     configure_dataset_paths,
     configure_run_paths,
@@ -28,8 +28,18 @@ from src.utils import (  # noqa: E402
 from src.visualize import plot_sample_comparison  # noqa: E402
 
 
-def load_generator(checkpoint_path: str, config: dict, device: torch.device) -> ContextWindGenerator:
-    model = ContextWindGenerator(**config["model"]).to(device)
+def build_generator(config: dict, device: torch.device) -> torch.nn.Module:
+    model_cfg = dict(config["model"])
+    generator_type = model_cfg.pop("generator_type", "context")
+    if generator_type in ("context", "context_wind_generator", "mlp_residual"):
+        return ContextWindGenerator(**model_cfg).to(device)
+    if generator_type in ("temporal_unet_direct", "temporal_direct_unet", "direct_temporal_unet"):
+        return TemporalUNetDirectGenerator(**model_cfg).to(device)
+    raise ValueError(f"Unsupported model.generator_type: {generator_type}")
+
+
+def load_generator(checkpoint_path: str, config: dict, device: torch.device) -> torch.nn.Module:
+    model = build_generator(config, device)
     ckpt = safe_torch_load(checkpoint_path, device)
     state = ckpt.get("generator") or ckpt.get("model") or ckpt
     model.load_state_dict(state)
