@@ -161,15 +161,30 @@ class TemporalResidualUNetBackbone(nn.Module):
         self,
         in_channels: int = 4,
         base_channels: int = 64,
+        context_hours: int = 6,
         target_steps: int = 6,
         norm_type: str = "batch",
+        height_count: int = 6,
+        use_learnable_pos_encoding: bool = False,
+        use_x_time_pos: bool | None = None,
+        use_y_time_pos: bool | None = None,
+        use_height_pos: bool | None = None,
     ) -> None:
         super().__init__()
+        self.context_hours = int(context_hours)
         self.target_steps = int(target_steps)
+        self.height_count = int(height_count)
+        self.use_x_time_pos = use_learnable_pos_encoding if use_x_time_pos is None else bool(use_x_time_pos)
+        self.use_y_time_pos = use_learnable_pos_encoding if use_y_time_pos is None else bool(use_y_time_pos)
+        self.use_height_pos = use_learnable_pos_encoding if use_height_pos is None else bool(use_height_pos)
+        self.use_learnable_pos_encoding = self.use_x_time_pos or self.use_y_time_pos or self.use_height_pos
         self.stem = nn.Sequential(
             nn.Conv2d(in_channels, base_channels, kernel_size=3, padding=1),
             nn.ReLU(inplace=True),
         )
+        self.x_time_embedding = nn.Embedding(context_hours, base_channels) if self.use_x_time_pos else None
+        self.y_time_embedding = nn.Embedding(target_steps, base_channels) if self.use_y_time_pos else None
+        self.height_embedding = nn.Embedding(height_count, base_channels) if self.use_height_pos else None
         self.encoder0 = nn.Sequential(
             ResBlock2D(base_channels, base_channels, norm_type),
             ResBlock2D(base_channels, base_channels, norm_type),
@@ -195,8 +210,40 @@ class TemporalResidualUNetBackbone(nn.Module):
             ResBlock2D(base_channels, base_channels, norm_type),
         )
 
+    def _add_pos_encoding(
+        self,
+        features: torch.Tensor,
+        time_embedding: nn.Embedding | None,
+        *,
+        use_time_pos: bool,
+    ) -> torch.Tensor:
+        if not use_time_pos and not self.use_height_pos:
+            return features
+        _, channels, height_count, time_count = features.shape
+        if height_count > self.height_count:
+            raise ValueError(f"Input height_count={height_count} exceeds configured height_count={self.height_count}.")
+        device = features.device
+        out = features
+        if self.use_height_pos:
+            if self.height_embedding is None:
+                raise RuntimeError("Height position embedding is not initialized.")
+            height_ids = torch.arange(height_count, device=device)
+            height_pos = self.height_embedding(height_ids).transpose(0, 1).view(1, channels, height_count, 1)
+            out = out + height_pos.to(features.dtype)
+        if use_time_pos:
+            if time_embedding is None:
+                raise RuntimeError("Time position embedding is not initialized.")
+            time_ids = torch.arange(time_count, device=device)
+            time_pos = time_embedding(time_ids).transpose(0, 1).view(1, channels, 1, time_count)
+            out = out + time_pos.to(features.dtype)
+        return out
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        features = self.stem(x)
+        features = self._add_pos_encoding(
+            self.stem(x),
+            self.x_time_embedding,
+            use_time_pos=self.use_x_time_pos,
+        )
         skip0 = self.encoder0(features)
         encoded = self.down_time(skip0)
         encoded = self.encoder1(encoded)
@@ -208,6 +255,7 @@ class TemporalResidualUNetBackbone(nn.Module):
             align_corners=False,
         )
         up = self.up_project(up)
+        up = self._add_pos_encoding(up, self.y_time_embedding, use_time_pos=self.use_y_time_pos)
         if skip0.shape[-2:] != up.shape[-2:]:
             skip0 = F.interpolate(skip0, size=up.shape[-2:], mode="bilinear", align_corners=False)
         return self.decoder(torch.cat([up, skip0], dim=1))
@@ -242,8 +290,14 @@ class TemporalResidualUNetGenerator(nn.Module):
         self.backbone = TemporalResidualUNetBackbone(
             in_channels=in_channels,
             base_channels=base_channels,
+            context_hours=context_hours,
             target_steps=target_steps,
             norm_type=norm_type,
+            height_count=height_count,
+            use_learnable_pos_encoding=use_learnable_pos_encoding,
+            use_x_time_pos=use_x_time_pos,
+            use_y_time_pos=use_y_time_pos,
+            use_height_pos=use_height_pos,
         )
         self.residual_head = nn.Sequential(
             ResBlock2D(base_channels + out_channels, base_channels, norm_type),
@@ -295,8 +349,14 @@ class TemporalUNetDirectGenerator(nn.Module):
         self.backbone = TemporalResidualUNetBackbone(
             in_channels=in_channels,
             base_channels=base_channels,
+            context_hours=context_hours,
             target_steps=target_steps,
             norm_type=norm_type,
+            height_count=height_count,
+            use_learnable_pos_encoding=use_learnable_pos_encoding,
+            use_x_time_pos=use_x_time_pos,
+            use_y_time_pos=use_y_time_pos,
+            use_height_pos=use_height_pos,
         )
         self.prediction_head = nn.Sequential(
             ResBlock2D(base_channels, base_channels, norm_type),
