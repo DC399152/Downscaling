@@ -11,8 +11,8 @@ from tqdm import tqdm
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 from src.dataset import WindContextDataset  # noqa: E402
-from src.losses import generator_pretrain_loss, mlp_baseline_loss  # noqa: E402
-from src.models import ContextWindGenerator, TemporalUNetDirectGenerator  # noqa: E402
+from src.losses import generator_pretrain_loss, masked_l1, mlp_baseline_loss  # noqa: E402
+from src.models import ContextWindGenerator, HeightTimeFactorizedGenerator, TemporalUNetDirectGenerator  # noqa: E402
 from src.utils import (  # noqa: E402
     configure_dataset_paths,
     configure_run_paths,
@@ -80,6 +80,8 @@ def build_generator(config: dict, device: torch.device) -> torch.nn.Module:
         return ContextWindGenerator(**model_cfg).to(device)
     if generator_type in ("temporal_unet_direct", "temporal_direct_unet", "direct_temporal_unet"):
         return TemporalUNetDirectGenerator(**model_cfg).to(device)
+    if generator_type in ("ht_factornet", "height_time_factornet"):
+        return HeightTimeFactorizedGenerator(**model_cfg).to(device)
     raise ValueError(f"Unsupported model.generator_type: {generator_type}")
 
 
@@ -88,6 +90,8 @@ def uses_direct_shape_loss(config: dict) -> bool:
         "temporal_unet_direct",
         "temporal_direct_unet",
         "direct_temporal_unet",
+        "ht_factornet",
+        "height_time_factornet",
     )
 
 
@@ -98,6 +102,10 @@ def direct_loss_config(config: dict) -> dict | None:
     cfg = dict(cfg)
     cfg.setdefault("shear_heights", config["data"]["selected_heights"])
     return cfg
+
+
+def residual_constraint_weight(config: dict) -> float:
+    return float(config.get("mlp_loss", {}).get("lambda_residual_constraint", 0.0))
 
 
 def run_epoch(model, loader, optimizer, device, config, train: bool) -> dict[str, float]:
@@ -116,6 +124,13 @@ def run_epoch(model, loader, optimizer, device, config, train: bool) -> dict[str
             pred, residual = model(x, baseline)
             if use_direct_loss:
                 loss, parts = mlp_baseline_loss(pred, y, mask, direct_loss_config(config))
+                lambda_res = residual_constraint_weight(config)
+                if lambda_res > 0:
+                    coarse = pred - residual
+                    residual_target = y - coarse
+                    residual_constraint = masked_l1(residual, residual_target, mask)
+                    loss = loss + lambda_res * residual_constraint
+                    parts["residual_constraint"] = residual_constraint
             else:
                 loss, parts = generator_pretrain_loss(
                     pred,
@@ -175,6 +190,7 @@ def main() -> None:
         "model": config["model"],
         "baseline": config["baseline"],
         "loss": config["loss"],
+        "mlp_loss": config.get("mlp_loss"),
         "train": config["train"],
     }
     snapshot_config(config, run_dir)

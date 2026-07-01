@@ -11,7 +11,7 @@ sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 from src.dataset import WindContextDataset  # noqa: E402
 from src.metrics import compute_metrics, denormalize_y  # noqa: E402
-from src.models import ContextWindGenerator, TemporalUNetDirectGenerator  # noqa: E402
+from src.models import ContextWindGenerator, HeightTimeFactorizedGenerator, TemporalUNetDirectGenerator  # noqa: E402
 from src.utils import (  # noqa: E402
     configure_dataset_paths,
     configure_run_paths,
@@ -35,6 +35,8 @@ def build_generator(config: dict, device: torch.device) -> torch.nn.Module:
         return ContextWindGenerator(**model_cfg).to(device)
     if generator_type in ("temporal_unet_direct", "temporal_direct_unet", "direct_temporal_unet"):
         return TemporalUNetDirectGenerator(**model_cfg).to(device)
+    if generator_type in ("ht_factornet", "height_time_factornet"):
+        return HeightTimeFactorizedGenerator(**model_cfg).to(device)
     raise ValueError(f"Unsupported model.generator_type: {generator_type}")
 
 

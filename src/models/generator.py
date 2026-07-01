@@ -374,3 +374,198 @@ class TemporalUNetDirectGenerator(nn.Module):
                 pred = F.interpolate(pred, size=baseline.shape[-2:], mode="bilinear", align_corners=False)
             residual = pred - baseline
         return pred, residual
+
+
+class PhysicalEmbedding2D(nn.Module):
+    def __init__(
+        self,
+        channels: int,
+        height_values: list[float] | tuple[float, ...],
+        context_hours: int = 6,
+        target_steps: int = 6,
+    ) -> None:
+        super().__init__()
+        self.context_hours = int(context_hours)
+        self.target_steps = int(target_steps)
+        heights = torch.as_tensor(height_values, dtype=torch.float32).view(-1)
+        if heights.numel() < 1:
+            raise ValueError("height_values must contain at least one height.")
+        height_center = heights.mean()
+        height_scale = heights.std(unbiased=False).clamp_min(1.0)
+        self.register_buffer("height_coord", ((heights - height_center) / height_scale).view(1, 1, -1, 1))
+        if self.context_hours > 1:
+            x_time = torch.linspace(-1.0, 0.0, self.context_hours)
+        else:
+            x_time = torch.zeros(self.context_hours)
+        if self.target_steps > 1:
+            y_time = torch.linspace(0.0, 1.0, self.target_steps)
+        else:
+            y_time = torch.zeros(self.target_steps)
+        self.register_buffer("x_time_coord", x_time.view(1, 1, 1, -1))
+        self.register_buffer("y_time_coord", y_time.view(1, 1, 1, -1))
+        self.height_proj = nn.Linear(1, channels)
+        self.x_time_proj = nn.Linear(1, channels)
+        self.y_time_proj = nn.Linear(1, channels)
+
+    def _height_pos(self, dtype: torch.dtype) -> torch.Tensor:
+        height = self.height_proj(self.height_coord.permute(0, 2, 3, 1))
+        return height.permute(0, 3, 1, 2).to(dtype)
+
+    def _time_pos(self, coord: torch.Tensor, proj: nn.Linear, dtype: torch.dtype) -> torch.Tensor:
+        time = proj(coord.permute(0, 3, 2, 1))
+        return time.permute(0, 3, 2, 1).to(dtype)
+
+    def add_context(self, features: torch.Tensor) -> torch.Tensor:
+        if features.shape[-2] != self.height_coord.shape[-2]:
+            raise ValueError(
+                f"Expected {self.height_coord.shape[-2]} height levels, got {features.shape[-2]}."
+            )
+        if features.shape[-1] != self.context_hours:
+            raise ValueError(f"Expected {self.context_hours} context steps, got {features.shape[-1]}.")
+        return features + self._height_pos(features.dtype) + self._time_pos(
+            self.x_time_coord,
+            self.x_time_proj,
+            features.dtype,
+        )
+
+    def add_target(self, features: torch.Tensor) -> torch.Tensor:
+        if features.shape[-2] != self.height_coord.shape[-2]:
+            raise ValueError(
+                f"Expected {self.height_coord.shape[-2]} height levels, got {features.shape[-2]}."
+            )
+        if features.shape[-1] != self.target_steps:
+            raise ValueError(f"Expected {self.target_steps} target steps, got {features.shape[-1]}.")
+        return features + self._height_pos(features.dtype) + self._time_pos(
+            self.y_time_coord,
+            self.y_time_proj,
+            features.dtype,
+        )
+
+    def add_target_time(self, features: torch.Tensor) -> torch.Tensor:
+        if features.shape[-1] != self.target_steps:
+            raise ValueError(f"Expected {self.target_steps} target steps, got {features.shape[-1]}.")
+        return features + self._time_pos(self.y_time_coord, self.y_time_proj, features.dtype)
+
+
+class HeightTimeFactorizedBlock(nn.Module):
+    def __init__(
+        self,
+        channels: int,
+        height_count: int = 6,
+        context_hours: int = 6,
+        dropout: float = 0.0,
+    ) -> None:
+        super().__init__()
+        self.height_norm = nn.LayerNorm(height_count)
+        self.height_mixer = nn.Sequential(
+            nn.Linear(height_count, height_count),
+            nn.GELU(),
+            nn.Dropout(float(dropout)),
+            nn.Linear(height_count, height_count),
+        )
+        self.time_norm = nn.LayerNorm(context_hours)
+        self.time_mixer = nn.Sequential(
+            nn.Linear(context_hours, context_hours),
+            nn.GELU(),
+            nn.Dropout(float(dropout)),
+            nn.Linear(context_hours, context_hours),
+        )
+        self.channel_norm = nn.GroupNorm(1, channels)
+        self.channel_mixer = nn.Sequential(
+            nn.Conv2d(channels, channels * 2, kernel_size=1),
+            nn.GELU(),
+            nn.Dropout(float(dropout)),
+            nn.Conv2d(channels * 2, channels, kernel_size=1),
+        )
+
+    def _height_mix(self, x: torch.Tensor) -> torch.Tensor:
+        height_tokens = x.permute(0, 1, 3, 2)
+        height_tokens = height_tokens + self.height_mixer(self.height_norm(height_tokens))
+        return height_tokens.permute(0, 1, 3, 2)
+
+    def _time_mix(self, x: torch.Tensor) -> torch.Tensor:
+        return x + self.time_mixer(self.time_norm(x))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        height_after_time = self._height_mix(self._time_mix(x))
+        time_after_height = self._time_mix(self._height_mix(x))
+        x = 0.5 * (height_after_time + time_after_height)
+        x = x + self.channel_mixer(self.channel_norm(x))
+        return x
+
+
+class HeightTimeFactorizedGenerator(nn.Module):
+    def __init__(
+        self,
+        in_channels: int = 4,
+        out_channels: int = 2,
+        hidden_channels: int = 64,
+        height_count: int = 6,
+        context_hours: int = 6,
+        target_steps: int = 6,
+        height_values: list[float] | tuple[float, ...] | None = None,
+        num_blocks: int = 3,
+        dropout: float = 0.0,
+        use_height_attention: bool = False,
+    ) -> None:
+        super().__init__()
+        self.out_channels = int(out_channels)
+        self.height_count = int(height_count)
+        self.context_hours = int(context_hours)
+        self.target_steps = int(target_steps)
+        self.use_height_attention = bool(use_height_attention)
+        if self.context_hours != self.target_steps:
+            raise ValueError("HeightTimeFactorizedGenerator v5 requires context_hours == target_steps.")
+        if self.use_height_attention:
+            raise ValueError("use_height_attention is reserved for a later experiment and must be false in v5.")
+        if height_values is None:
+            height_values = list(range(self.height_count))
+        if len(height_values) != self.height_count:
+            raise ValueError(f"Expected {self.height_count} height_values, got {len(height_values)}.")
+
+        self.input_proj = nn.Sequential(
+            nn.Conv2d(in_channels, hidden_channels, kernel_size=1),
+            nn.GELU(),
+        )
+        self.physical_embedding = PhysicalEmbedding2D(
+            hidden_channels,
+            height_values,
+            context_hours=context_hours,
+            target_steps=target_steps,
+        )
+        self.blocks = nn.Sequential(
+            *[
+                HeightTimeFactorizedBlock(
+                    hidden_channels,
+                    height_count=height_count,
+                    context_hours=context_hours,
+                    dropout=dropout,
+                )
+                for _ in range(int(num_blocks))
+            ]
+        )
+        self.coarse_head = nn.Sequential(
+            nn.Conv2d(hidden_channels, hidden_channels, kernel_size=1),
+            nn.GELU(),
+            nn.Dropout(float(dropout)),
+            nn.Conv2d(hidden_channels, out_channels, kernel_size=1),
+        )
+        self.residual_head = nn.Sequential(
+            nn.Conv2d(hidden_channels + out_channels, hidden_channels, kernel_size=1),
+            nn.GELU(),
+            nn.Conv2d(hidden_channels, hidden_channels, kernel_size=3, padding=1),
+            nn.GELU(),
+            nn.Dropout(float(dropout)),
+            nn.Conv2d(hidden_channels, out_channels, kernel_size=1),
+        )
+
+    def forward(self, x: torch.Tensor, baseline: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+        features = self.input_proj(x)
+        features = self.physical_embedding.add_context(features)
+        encoded = self.blocks(features)
+        coarse_features = self.physical_embedding.add_target_time(encoded)
+        coarse_pred = self.coarse_head(coarse_features)
+        residual_input = torch.cat([coarse_pred, encoded], dim=1)
+        residual = self.residual_head(residual_input)
+        pred = coarse_pred + residual
+        return pred, residual
