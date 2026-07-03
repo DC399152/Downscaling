@@ -32,6 +32,23 @@ def _time_string(value: np.datetime64) -> str:
     return str(np.datetime_as_string(np.datetime64(value, "m"), unit="m"))
 
 
+def _target_offsets(target_steps: int, target_time_alignment: str) -> list[np.timedelta64]:
+    if target_time_alignment == "end":
+        return [np.timedelta64(-10 * (target_steps - 1 - i), "m") for i in range(target_steps)]
+    if target_time_alignment == "start":
+        return [np.timedelta64(10 * i, "m") for i in range(target_steps)]
+    raise ValueError(f"Unsupported target_time_alignment: {target_time_alignment}")
+
+
+def _target_slice_bounds(hour_index: int, target_steps: int, target_time_alignment: str) -> tuple[int, int]:
+    if target_time_alignment == "end":
+        return target_steps * hour_index - (target_steps - 1), target_steps * hour_index + 1
+    if target_time_alignment == "start":
+        start = target_steps * hour_index
+        return start, start + target_steps
+    raise ValueError(f"Unsupported target_time_alignment: {target_time_alignment}")
+
+
 def pair_nc_files(raw_3600s_dir: str | Path, raw_600s_dir: str | Path) -> list[tuple[Path, Path, str]]:
     files_3600 = {p.name.replace("_3600s.nc", ""): p for p in Path(raw_3600s_dir).glob("*_3600s.nc")}
     files_600 = {p.name.replace("_600s.nc", ""): p for p in Path(raw_600s_dir).glob("*_600s.nc")}
@@ -212,6 +229,7 @@ def build_samples_for_pair(
     missing_value = float(data_cfg["missing_value"])
     context_hours = int(data_cfg["context_hours"])
     target_steps = int(data_cfg["target_steps"])
+    target_time_alignment = data_cfg.get("target_time_alignment", "end")
     half_context = context_hours // 2
 
     hourly = open_nc_arrays(path_3600, variables)
@@ -248,8 +266,7 @@ def build_samples_for_pair(
         u_600 = u_600_full[:, :, height_indices]
         v_600 = v_600_full[:, :, height_indices]
         for k in range(n_hourly):
-            target_start = target_steps * k - (target_steps - 1)
-            target_end = target_steps * k + 1
+            target_start, target_end = _target_slice_bounds(k, target_steps, target_time_alignment)
             if k - half_context < 0 or k + half_context >= n_hourly:
                 continue
             if target_start < 0 or target_end > n_10min:
@@ -257,8 +274,6 @@ def build_samples_for_pair(
 
             x_u = u_3600[station_index, k - half_context : k + half_context + 1, :]
             x_v = v_3600[station_index, k - half_context : k + half_context + 1, :]
-            # NetCDF time marks aggregation interval end. Hourly step k covers
-            # the six 10-minute intervals ending at the same timestamp.
             y_slice = slice(target_start, target_end)
             y_u = u_600[station_index, y_slice, :]
             y_v = v_600[station_index, y_slice, :]
@@ -308,6 +323,7 @@ def build_samples_for_pair(
                     "center_hour_index": int(k),
                     "target_10min_start_index": int(target_start),
                     "target_10min_end_index_exclusive": int(target_end),
+                    "target_time_alignment": target_time_alignment,
                     "center_time": center_time,
                     "source_3600s": str(path_3600),
                     "source_600s": str(path_600),
@@ -385,6 +401,7 @@ def _save_sequence_sample(
             "target_10min_end_index_exclusive": int(target_indices[-1] + 1),
             "center_time": center_time,
             "context_alignment": data_cfg.get("context_alignment", "centered"),
+            "target_time_alignment": data_cfg.get("target_time_alignment", "end"),
             "context_times": context_times,
             "target_times": target_times,
             "source_3600s_files": source_3600s_files,
@@ -426,6 +443,7 @@ def build_samples_from_sequence(
     context_hours = int(data_cfg["context_hours"])
     target_steps = int(data_cfg["target_steps"])
     context_alignment = data_cfg.get("context_alignment", "centered")
+    target_time_alignment = data_cfg.get("target_time_alignment", "end")
     if context_alignment == "causal_last":
         center_idx = context_hours - 1
         hour_offsets = [
@@ -510,9 +528,7 @@ def build_samples_from_sequence(
             seq["ten_sources"].extend([str(path_600)] * len(ten_times))
 
     records: list[SampleRecord] = []
-    target_offsets = [
-        np.timedelta64(-10 * (target_steps - 1 - i), "m") for i in range(target_steps)
-    ]
+    target_offsets = _target_offsets(target_steps, target_time_alignment)
 
     for station_index, seq in enumerate(station_sequences):
         hour_u = np.concatenate(seq["hour_u"], axis=0)

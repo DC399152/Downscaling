@@ -74,6 +74,7 @@ def main() -> None:
             "min_valid_ratio_x_center": config["data"].get("min_valid_ratio_x_center"),
             "min_valid_ratio_y": config["data"]["min_valid_ratio_y"],
         },
+        "target_time_alignment": config["data"].get("target_time_alignment", "end"),
         "auxiliary": config.get("auxiliary", {}),
         "paths": {
             "samples_dir": config["paths"]["samples_dir"],
